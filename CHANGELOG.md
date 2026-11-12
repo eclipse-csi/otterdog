@@ -16,6 +16,10 @@
  - **Breaking**: the standard Jsonnet defaults set `sha_pinning_required` to `false` in the workflow settings of organizations and repositories ([#945](https://github.com/eclipse-csi/otterdog/issues/945)).
    An organization or a repository that requires SHA pinning in the GitHub web UI needs `sha_pinning_required: true` in its configuration, otherwise `apply` disables it.
 
+### Removed
+
+ - **Breaking**: remove the `dependency_track_upload` policy, SBOMs are uploaded to Dependency-Track with [pia](https://github.com/eclipse-csi/pia) instead. The settings `DEPENDENCY_TRACK_URL` and `DEPENDENCY_TRACK_TOKEN` are no longer used and the GitHub App no longer needs to subscribe to `workflow_run` events.
+
 ## [1.8.0] - 10/11/2026
 
 ### Security
