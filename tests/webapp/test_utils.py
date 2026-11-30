@@ -6,9 +6,15 @@
 #  SPDX-License-Identifier: EPL-2.0
 #  *******************************************************************************
 
+import contextlib
+import logging
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
+from pretend import stub
+
+from otterdog.webapp import utils
+from otterdog.webapp.policies.macos_large_runners import MacOSLargeRunnersUsagePolicy
 from otterdog.webapp.utils import (
     backoff_if_needed,
     contains_team_matching_approval_pattern,
@@ -110,3 +116,45 @@ async def test_describe_approval_teams_with_multiple_patterns(app):
         app.config["GITHUB_APPROVAL_TEAMS"] = "project-leads$,.*-committers$"
 
         assert await describe_approval_teams(None) == "a team matching patterns 'project-leads$' or '.*-committers$'"
+
+
+async def test_global_policies_skip_a_retired_policy_type(app, monkeypatch, caplog):
+    files = {
+        # the retired policy comes first, the policy after it is lost if it stops the loading
+        "policies/dependency_track_upload.yml": (
+            "name: Upload sbom data to https://sbom.eclipse.org\n"
+            "type: dependency_track_upload\n"
+            "config:\n"
+            '  artifact_name: "eclipse-sbom-data"\n'
+            '  workflow_filter: "eclipse-csi/workflows/.github/workflows/store-sbom-data.yml.*"\n'
+        ),
+        "policies/macos_large_runners.yml": "type: macos_large_runners\nconfig:\n  allowed: false\n",
+    }
+
+    async def get_content_object(owner, repo, path, ref=None):
+        assert (owner, repo, path) == ("dummy-owner", "dummy-repo", "policies")
+        return [{"path": path} for path in files]
+
+    async def get_content(owner, repo, path, ref=None):
+        return files[path]
+
+    @contextlib.asynccontextmanager
+    async def rest_api(auth_strategy, cache_strategy):
+        yield stub(content=stub(get_content_object=get_content_object, get_content=get_content))
+
+    monkeypatch.setattr(utils, "RestApi", rest_api)
+    monkeypatch.setattr(utils, "get_github_cache", lambda: None)
+
+    async with app.app_context():
+        with caplog.at_level(logging.ERROR):
+            policies = await utils._load_global_policies()
+
+    (policy,) = policies
+    assert isinstance(policy, MacOSLargeRunnersUsagePolicy)
+    assert policy.allowed is False
+    assert policy.path == "https://github.com/dummy-owner/dummy-repo/blob/main/policies/macos_large_runners.yml"
+
+    (record,) = caplog.records
+    assert record.name == "otterdog.webapp.utils"
+    assert record.getMessage() == "failed reading global policy from path 'policies/dependency_track_upload.yml'"
+    assert isinstance(record.exc_info[1], ValueError)
