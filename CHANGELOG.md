@@ -18,7 +18,11 @@
 
 ### Removed
 
- - **Breaking**: remove the `dependency_track_upload` policy, SBOMs are uploaded to Dependency-Track with [pia](https://github.com/eclipse-csi/pia) instead. The settings `DEPENDENCY_TRACK_URL` and `DEPENDENCY_TRACK_TOKEN` are no longer used and the GitHub App no longer needs to subscribe to `workflow_run` events.
+ - **Breaking**: remove the `dependency_track_upload` policy, SBOMs are uploaded to Dependency-Track with [pia](https://github.com/eclipse-csi/pia) instead.
+   The policy files of type `dependency_track_upload` from the `policies` directory of the otterdog config repository and from `otterdog/policies` of the config repositories of the organizations can be deleted: a file that is left is skipped, but logged as an error each time the policies are loaded.
+   The stored policy and its status are removed, and disappear from the dashboard, when the policies of an organization are fetched the next time.
+   The settings `DEPENDENCY_TRACK_URL` and `DEPENDENCY_TRACK_TOKEN` are no longer used.
+   The GitHub App no longer needs to subscribe to `workflow_run` events: unsubscribe it, the deliveries are ignored until then.
 
 ## [1.8.0] - 10/11/2026
 

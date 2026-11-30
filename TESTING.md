@@ -116,7 +116,6 @@ GITHUB_WEBHOOK_SYNC_CONTEXT=<the sync context, e.g. otterdog/otterdog-sync>
 
 GITHUB_APP_ID=<app id>
 GITHUB_APP_PRIVATE_KEY=<path to the private key file>
-
 ```
 
 `GITHUB_WEBHOOK_VALIDATION_CONTEXT` is used as the name for the validation

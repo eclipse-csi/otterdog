@@ -194,6 +194,8 @@ EVENT_DESCRIPTIONS = {
 
 EVENT_FILTER = {
     "workflow_job": lambda data: data.get("action") == "queued",
+    # not handled, but still delivered to apps that have not been unsubscribed from the event
+    "workflow_run": lambda data: False,
 }
 
 

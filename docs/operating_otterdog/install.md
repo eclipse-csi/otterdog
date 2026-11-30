@@ -173,7 +173,6 @@ Events
 | Pull request review     |
 | Push                    |
 | Workflow job            |
-| Workflow run            |
 
 !!! note
     When permissions are added to an existing GitHub App, each installation keeps its previous
