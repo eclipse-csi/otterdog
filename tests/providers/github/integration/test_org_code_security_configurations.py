@@ -8,6 +8,7 @@
 
 import dataclasses
 import json
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -370,9 +371,23 @@ async def test_delete_default_configuration(github: GitHubProviderTestKit):
 # ---------------------------------------------------------------------------
 
 
-def expect_attachment(github: GitHubProviderTestKit, status: str = "attached") -> None:
-    """Expects the attachment of configuration 'baseline' (7) to the repository, reported with the given status."""
-    # the id of the configuration and of the repository are resolved by their name
+# API: https://docs.github.com/en/rest/code-security/configurations#attach-a-configuration-to-repositories
+ATTACH_URL = f"{CONFIGURATIONS_URL}/7/attach"
+ATTACH_REQUEST = {"scope": "selected", "selected_repository_ids": [1296269]}
+# API: https://docs.github.com/en/rest/code-security/configurations#get-the-code-security-configuration-associated-with-a-repository
+REPO_CONFIGURATION_URL = f"/repos/{ORG_ID}/{REPO_NAME}/code-security-configuration"
+
+# the response of GitHub to an attachment while another one is processed
+ENABLEMENT_IN_PROGRESS = {
+    "message": "Another enablement event is in progress. Applying this configuration is not available until it's "
+    "finished.",
+    "documentation_url": "https://docs.github.com/rest/code-security/configurations#attach-a-configuration-to-repositories",
+    "status": "409",
+}
+
+
+def expect_ids_of_attachment(github: GitHubProviderTestKit) -> None:
+    """Expects the resolution of the ids of configuration 'baseline' (7) and of the repository, by their name."""
     github.http.expect(
         "GET",
         CONFIGURATIONS_URL,
@@ -380,20 +395,49 @@ def expect_attachment(github: GitHubProviderTestKit, status: str = "attached") -
         response_json=[{"id": 7, "name": "baseline", "target_type": "organization"}],
     )
     github.http.expect("GET", f"/repos/{ORG_ID}/{REPO_NAME}", response_json={"id": 1296269, "name": REPO_NAME})
-    # API: https://docs.github.com/en/rest/code-security/configurations#attach-a-configuration-to-repositories
-    github.http.expect(
-        "POST",
-        f"{CONFIGURATIONS_URL}/7/attach",
-        request_json={"scope": "selected", "selected_repository_ids": [1296269]},
-        response_status=202,
-        response_json={},
-    )
-    # API: https://docs.github.com/en/rest/code-security/configurations#get-the-code-security-configuration-associated-with-a-repository
+
+
+def expect_attachment(github: GitHubProviderTestKit, status: str = "attached") -> None:
+    """Expects the attachment of configuration 'baseline' (7) to the repository, reported with the given status."""
+    expect_ids_of_attachment(github)
+    github.http.expect("POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=202, response_json={})
     github.http.expect(
         "GET",
-        f"/repos/{ORG_ID}/{REPO_NAME}/code-security-configuration",
+        REPO_CONFIGURATION_URL,
         response_json={"status": status, "configuration": {"id": 7, "name": "baseline"}},
     )
+
+
+def serve_successive_responses(
+    github: GitHubProviderTestKit,
+    method: str,
+    url_path: str,
+    *responses: tuple[int, dict[str, Any] | None],
+    request_json: dict[str, Any] | None = None,
+) -> Iterator[tuple[int, dict[str, Any] | None]]:
+    """
+    Serves the successive responses (status, JSON body or None for an empty body) of a request sent several times,
+    as the HTTP mock answers a request only once. Returns the responses not served yet, which should be exhausted.
+    """
+    remaining = iter(responses)
+    original_request_raw = github.provider.rest_api.requester.request_raw
+
+    async def request_raw(actual_method, actual_url_path, data=None, params=None):
+        if actual_method != method or actual_url_path != url_path:
+            return await original_request_raw(actual_method, actual_url_path, data, params)
+
+        if request_json is not None:
+            assert json.loads(data) == request_json
+
+        response = next(remaining, None)
+        if response is None:
+            pytest.fail(f"unexpected further request: {method} {url_path}", pytrace=False)
+
+        status, body = response
+        return status, json.dumps(body) if body is not None else ""
+
+    github.provider.rest_api.requester.request_raw = request_raw  # type: ignore[method-assign]
+    return remaining
 
 
 @pytest.fixture
@@ -421,34 +465,109 @@ async def test_attach_to_repository(github: GitHubProviderTestKit):
 
 async def test_attach_waits_until_the_attachment_completed(github: GitHubProviderTestKit, no_sleep):
     # the attachment is processed asynchronously by GitHub
-    github.http.expect(
+    expect_ids_of_attachment(github)
+    github.http.expect("POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=202, response_json={})
+    statuses = serve_successive_responses(
+        github,
         "GET",
-        CONFIGURATIONS_URL,
-        request_params={"per_page": "100"},
-        response_json=[{"id": 7, "name": "baseline", "target_type": "organization"}],
+        REPO_CONFIGURATION_URL,
+        (200, {"status": "attaching", "configuration": {"id": 7}}),
+        (200, {"status": "enforced", "configuration": {"id": 7}}),
     )
-    github.http.expect("GET", f"/repos/{ORG_ID}/{REPO_NAME}", response_json={"id": 1296269, "name": REPO_NAME})
-    github.http.expect(
-        "POST",
-        f"{CONFIGURATIONS_URL}/7/attach",
-        request_json={"scope": "selected", "selected_repository_ids": [1296269]},
-        response_status=202,
-        response_json={},
-    )
-    # the HTTP mock answers a request only once, the successive statuses of the attachment are served here
-    statuses = iter(["attaching", "enforced"])
-    original_request_raw = github.provider.rest_api.requester.request_raw
-
-    async def request_raw(method, url_path, data=None, params=None):
-        if url_path.endswith("/code-security-configuration"):
-            return 200, json.dumps({"status": next(statuses), "configuration": {"id": 7}})
-        return await original_request_raw(method, url_path, data, params)
-
-    github.provider.rest_api.requester.request_raw = request_raw  # type: ignore[method-assign]
 
     await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
 
     assert next(statuses, None) is None
+
+
+async def test_attach_waits_while_no_configuration_is_attached_yet(github: GitHubProviderTestKit, no_sleep):
+    """GitHub responds with 204 until it starts processing the attachment, which is not an error."""
+    expect_ids_of_attachment(github)
+    github.http.expect("POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=202, response_json={})
+    statuses = serve_successive_responses(
+        github,
+        "GET",
+        REPO_CONFIGURATION_URL,
+        (204, None),
+        (200, {"status": "attaching", "configuration": {"id": 7}}),
+        (200, {"status": "enforced", "configuration": {"id": 7}}),
+    )
+
+    await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
+
+    assert next(statuses, None) is None
+
+
+async def test_attach_fails_if_no_configuration_is_attached_after_10s(github: GitHubProviderTestKit, no_sleep):
+    expect_ids_of_attachment(github)
+    github.http.expect("POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=202, response_json={})
+    statuses = serve_successive_responses(github, "GET", REPO_CONFIGURATION_URL, *([(204, None)] * 10))
+
+    with pytest.raises(RuntimeError, match=f"code security configuration not attached to repo '{REPO_NAME}' after 10s"):
+        await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
+
+    assert next(statuses, None) is None
+
+
+async def test_attach_is_sent_again_while_another_enablement_event_is_in_progress(
+    github: GitHubProviderTestKit, no_sleep
+):
+    """
+    GitHub rejects an attachment with 409 while another enablement event is in progress, e.g. the attachment of a
+    configuration to the previous repository of the plan.
+    """
+    expect_ids_of_attachment(github)
+    attachments = serve_successive_responses(
+        github,
+        "POST",
+        ATTACH_URL,
+        (409, ENABLEMENT_IN_PROGRESS),
+        (409, ENABLEMENT_IN_PROGRESS),
+        (202, {}),
+        request_json=ATTACH_REQUEST,
+    )
+    github.http.expect("GET", REPO_CONFIGURATION_URL, response_json={"status": "enforced", "configuration": {"id": 7}})
+
+    await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
+
+    assert next(attachments, None) is None
+
+
+async def test_attach_fails_if_another_enablement_event_is_in_progress_after_30_attempts(
+    github: GitHubProviderTestKit, no_sleep
+):
+    expect_ids_of_attachment(github)
+    attachments = serve_successive_responses(
+        github, "POST", ATTACH_URL, *([(409, ENABLEMENT_IN_PROGRESS)] * 30), request_json=ATTACH_REQUEST
+    )
+
+    with pytest.raises(RuntimeError, match="Another enablement event is in progress"):
+        await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
+
+    assert next(attachments, None) is None
+
+
+async def test_attach_is_not_sent_again_on_another_error(github: GitHubProviderTestKit, no_sleep):
+    """Only a 409 is temporary, the HTTP mock fails the test if the attachment is sent again."""
+    expect_ids_of_attachment(github)
+    github.http.expect(
+        "POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=404, response_json={"message": "Not Found"}
+    )
+
+    with pytest.raises(RuntimeError, match="failed to attach code security configuration with name 'baseline'"):
+        await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
+
+
+async def test_attach_fails_at_once_if_the_configuration_of_the_repository_can_not_be_retrieved(
+    github: GitHubProviderTestKit, no_sleep
+):
+    """Only a 204 means that the attachment is pending, the HTTP mock fails the test if the request is sent again."""
+    expect_ids_of_attachment(github)
+    github.http.expect("POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=202, response_json={})
+    github.http.expect("GET", REPO_CONFIGURATION_URL, response_status=404, response_json={"message": "Not Found"})
+
+    with pytest.raises(RuntimeError, match=f"failed retrieving the code security configuration of repo '{REPO_NAME}'"):
+        await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
 
 
 async def test_attach_fails_if_the_attachment_failed(github: GitHubProviderTestKit, no_sleep):
