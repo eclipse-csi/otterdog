@@ -19,6 +19,13 @@ from .requester import is_rate_limited
 
 _logger = get_logger(__name__)
 
+# how many times the repositories of an updated code security configuration are checked until the update is applied
+_MAX_CODE_SECURITY_UPDATE_CHECKS = 30
+# how many times the attachment of a code security configuration is sent while GitHub rejects it with 409
+_MAX_CODE_SECURITY_ATTACH_ATTEMPTS = 30
+# the wait between two of these checks or attempts
+_CODE_SECURITY_RETRY_WAIT_SECONDS = 1
+
 
 class OrgClient(RestClient):
     def __init__(self, rest_api: RestApi):
@@ -454,14 +461,14 @@ class OrgClient(RestClient):
         """
         Waits until the update of a code security configuration is applied to its repositories, which GitHub does
         asynchronously, so that the settings of these repositories can be changed afterwards. Returns the names of
-        the repositories the update is not applied to: the ones still pending after 30s, and the ones it failed for,
-        except the given ones, which had already failed before the update.
+        the repositories the update is not applied to: the ones still pending after the last check, and the ones it
+        failed for, except the given ones, which had already failed before the update.
         """
         url = f"/orgs/{org_id}/code-security/configurations/{configuration_id}/repositories"
         params = {"status": "attaching,updating,failed"}
 
         repositories: list[dict[str, Any]] = []
-        for attempt in range(1, 31):
+        for attempt in range(1, _MAX_CODE_SECURITY_UPDATE_CHECKS + 1):
             try:
                 repositories = await self.requester.request_paged_json("GET", url, params=params)
             except GitHubException as ex:
@@ -474,12 +481,13 @@ class OrgClient(RestClient):
                 break
 
             _logger.trace(
-                "waiting for code security configuration '%s' to be applied to %d repositories, try %d of 30",
+                "waiting for code security configuration '%s' to be applied to %d repositories, try %d of %d",
                 name,
                 len(pending),
                 attempt,
+                _MAX_CODE_SECURITY_UPDATE_CHECKS,
             )
-            await asyncio.sleep(1)
+            await asyncio.sleep(_CODE_SECURITY_RETRY_WAIT_SECONDS)
 
         previously_failed = {x.lower() for x in failed_repositories}
         return [
@@ -509,24 +517,25 @@ class OrgClient(RestClient):
         _logger.debug("attaching code security configuration with name '%s' to repositories %s", name, repository_ids)
 
         data = {"scope": "selected", "selected_repository_ids": repository_ids}
-        for attempt in range(1, 31):
+        for attempt in range(1, _MAX_CODE_SECURITY_ATTACH_ATTEMPTS + 1):
             status, body = await self.requester.request_raw(
                 "POST", f"/orgs/{org_id}/code-security/configurations/{configuration_id}/attach", json.dumps(data)
             )
 
             # GitHub rejects an attachment with 409 while another enablement event is in progress,
             # e.g. the attachment of a configuration to other repositories
-            if status != 409 or attempt == 30:
+            if status != 409 or attempt == _MAX_CODE_SECURITY_ATTACH_ATTEMPTS:
                 break
 
             _logger.trace(
                 "waiting for another enablement event in org '%s' to finish before attaching code security "
-                "configuration '%s', try %d of 30",
+                "configuration '%s', try %d of %d",
                 org_id,
                 name,
                 attempt,
+                _MAX_CODE_SECURITY_ATTACH_ATTEMPTS,
             )
-            await asyncio.sleep(1)
+            await asyncio.sleep(_CODE_SECURITY_RETRY_WAIT_SECONDS)
 
         if status not in (200, 202):
             raise RuntimeError(f"failed to attach code security configuration with name '{name}':\n{body}")

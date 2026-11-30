@@ -33,6 +33,11 @@ from otterdog.utils import (
 
 _logger = get_logger(__name__)
 
+# how many times the code security configuration of a repository is checked until its attachment completed
+_MAX_CODE_SECURITY_ATTACHMENT_CHECKS = 10
+# the wait between two of these checks
+_CODE_SECURITY_ATTACHMENT_CHECK_WAIT_SECONDS = 1
+
 
 class RepoClient(RestClient):
     def __init__(self, rest_api: RestApi):
@@ -358,7 +363,7 @@ class RepoClient(RestClient):
         """Waits until the code security configuration with the given id is attached to the repository."""
         url = f"/repos/{org_id}/{repo_name}/code-security-configuration"
 
-        for attempt in range(1, 11):
+        for attempt in range(1, _MAX_CODE_SECURITY_ATTACHMENT_CHECKS + 1):
             status, body = await self.requester.request_raw("GET", url)
             # 204: no configuration is attached yet, as GitHub has not started processing the attachment
             if status == 204:
@@ -376,15 +381,17 @@ class RepoClient(RestClient):
                     raise RuntimeError(f"failed to attach code security configuration to repo '{repo_name}'")
 
             _logger.trace(
-                "waiting for code security configuration of repo '%s/%s' (%s), try %d of 10",
+                "waiting for code security configuration of repo '%s/%s' (%s), try %d of %d",
                 org_id,
                 repo_name,
                 attachment_status,
                 attempt,
+                _MAX_CODE_SECURITY_ATTACHMENT_CHECKS,
             )
-            await asyncio.sleep(1)
+            await asyncio.sleep(_CODE_SECURITY_ATTACHMENT_CHECK_WAIT_SECONDS)
 
-        raise RuntimeError(f"code security configuration not attached to repo '{repo_name}' after 10s")
+        timeout = _MAX_CODE_SECURITY_ATTACHMENT_CHECKS * _CODE_SECURITY_ATTACHMENT_CHECK_WAIT_SECONDS
+        raise RuntimeError(f"code security configuration not attached to repo '{repo_name}' after {timeout}s")
 
     async def get_webhook_id(self, org_id: str, repo_name: str, url: str) -> str:
         _logger.debug("retrieving id for repo webhook with url '%s' for repo '%s/%s'", url, org_id, repo_name)
