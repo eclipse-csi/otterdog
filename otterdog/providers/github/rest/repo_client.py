@@ -360,10 +360,14 @@ class RepoClient(RestClient):
 
         for attempt in range(1, 11):
             status, body = await self.requester.request_raw("GET", url)
-            if status != 200:
+            # 204: no configuration is attached yet, as GitHub has not started processing the attachment
+            if status == 204:
+                data: dict[str, Any] = {}
+            elif status == 200:
+                data = json.loads(body)
+            else:
                 raise RuntimeError(f"failed retrieving the code security configuration of repo '{repo_name}':\n{body}")
 
-            data = json.loads(body)
             attachment_status = data.get("status")
             if data.get("configuration", {}).get("id") == configuration_id:
                 if attachment_status in ("attached", "enforced"):

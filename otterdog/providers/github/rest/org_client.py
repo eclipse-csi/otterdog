@@ -509,9 +509,24 @@ class OrgClient(RestClient):
         _logger.debug("attaching code security configuration with name '%s' to repositories %s", name, repository_ids)
 
         data = {"scope": "selected", "selected_repository_ids": repository_ids}
-        status, body = await self.requester.request_raw(
-            "POST", f"/orgs/{org_id}/code-security/configurations/{configuration_id}/attach", json.dumps(data)
-        )
+        for attempt in range(1, 31):
+            status, body = await self.requester.request_raw(
+                "POST", f"/orgs/{org_id}/code-security/configurations/{configuration_id}/attach", json.dumps(data)
+            )
+
+            # GitHub rejects an attachment with 409 while another enablement event is in progress,
+            # e.g. the attachment of a configuration to other repositories
+            if status != 409 or attempt == 30:
+                break
+
+            _logger.trace(
+                "waiting for another enablement event in org '%s' to finish before attaching code security "
+                "configuration '%s', try %d of 30",
+                org_id,
+                name,
+                attempt,
+            )
+            await asyncio.sleep(1)
 
         if status not in (200, 202):
             raise RuntimeError(f"failed to attach code security configuration with name '{name}':\n{body}")
