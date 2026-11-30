@@ -72,6 +72,17 @@ async def test_missing_field_is_only_logged_at_debug_level(webhook_app, caplog):
     assert "membership (delivery-1)" in caplog.text
 
 
+async def test_workflow_run_event_is_not_logged(webhook_app, caplog):
+    app, _ = webhook_app
+
+    payload = {"action": "completed", "sender": {"login": "user"}, "repository": {"full_name": "org/repo"}}
+    with caplog.at_level(logging.INFO):
+        response = await _post(app, "workflow_run", payload)
+
+    assert response.status_code == 204
+    assert caplog.text == ""
+
+
 async def test_event_is_described(webhook_app, caplog):
     app, _ = webhook_app
 
