@@ -28,7 +28,7 @@
     "@lezer/highlight": "^1.2.5",
     "admin-lte": "^4.10.2",
     "bootstrap": "^5.3.9",
-    "chart.js": "^4.6.1",
+    "chart.js": "^4.6.2",
     "cm6-graphql": "^1.0.0",
     "codemirror": "^6.0.2",
     "datatables.net": "^3.1.5",
@@ -37,8 +37,8 @@
     "datatables.net-responsive-bs5": "^4.1.1",
     "graphql": "^17.1.0",
     "highlight.js": "^11.12.0",
-    "jquery": "^4.0.0",
-    "marked": "^18.2.1",
+    "jquery": "^4.1.0",
+    "marked": "^18.3.0",
     "moment": "^2.31.0"
   }
 }
