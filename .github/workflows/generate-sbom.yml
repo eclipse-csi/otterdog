@@ -52,7 +52,7 @@ jobs:
       - name: Generate sbom
         run: cyclonedx-py requirements --spec-version 1.6 -o otterdog-bom.json
       - name: Upload sbom
-        uses: eclipse-csi/workflows/upload-sbom@20e3c63807b2bd61b7f1a9f438e5ce588c054efc # main
+        uses: eclipse-csi/workflows/upload-sbom@d2d3dbbc0a1907f41892c1698b3c6353235c87cb # main
         with:
           sbom-file: otterdog-bom.json
           product-name: ${{ env.PRODUCT_NAME }}
