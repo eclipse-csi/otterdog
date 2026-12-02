@@ -116,8 +116,12 @@ def repositories(tmp_path, monkeypatch) -> Repositories:
     return Repositories(origin, maintainer, checkout)
 
 
-def _always(answer: bool):
-    return lambda question: answer
+def _yes(question: str) -> bool:
+    return True
+
+
+def _no(question: str) -> bool:
+    return False
 
 
 # CHANGELOG.md
@@ -159,10 +163,15 @@ def test_first_version(changelog, version):
     assert release.first_version(changelog) == version
 
 
-@pytest.mark.parametrize("version", ["v1.2.3", "1.2", "1.2.3.dev1", "1.2.3-rc1", ""])
+@pytest.mark.parametrize("version", ["v1.2.3", "1.2", "1.2.3.dev1", "1.2.3-rc1", "01.2.3", "1.2.03", "-1.2.3", ""])
 def test_parse_version_refuses(version):
     with pytest.raises(release.ReleaseError, match=re.escape("expected X.Y.Z")):
         release.parse_version(version)
+
+
+def test_normalize_version():
+    assert release.normalize_version("1.10.0") == "1.10.0"
+    assert release.parse_version("1.10.0") > release.parse_version("1.9.0")
 
 
 @pytest.mark.parametrize(
@@ -199,6 +208,16 @@ def test_find_repository(repositories):
     assert "upstream" in str(error.value)
 
 
+@pytest.mark.parametrize("remote", ["unknown", "--upload-pack=touch pwned", "-v"])
+def test_find_repository_takes_only_a_remote_of_the_checkout(repositories, remote):
+    checkout = repositories.checkout
+
+    with pytest.raises(release.ReleaseError, match=re.escape(f"no remote named '{remote}', the remotes are: origin")):
+        release.find_repository(checkout, remote)
+
+    assert not (checkout / "pwned").exists()
+
+
 # release pull request
 
 
@@ -210,7 +229,7 @@ def test_pr_pushes_the_release_commit_to_its_branch(repositories):
         repositories.repository,
         "1.1.0",
         _DATE,
-        confirm=_always(True),
+        confirm=_yes,
         open_pr=lambda *args: opened.append(args),
         sign=False,
     )
@@ -239,7 +258,7 @@ def test_pr_not_confirmed_pushes_nothing(repositories):
         repositories.repository,
         "1.1.0",
         _DATE,
-        confirm=_always(False),
+        confirm=_no,
         open_pr=lambda *args: opened.append(args),
         sign=False,
     )
@@ -259,8 +278,10 @@ def test_pr_not_confirmed_pushes_nothing(repositories):
     ],
 )
 def test_pr_refuses_a_version(repositories, version, message):
+    repository = repositories.repository
+
     with pytest.raises(release.ReleaseError, match=message):
-        release.prepare_pull_request(repositories.repository, version, _DATE, confirm=_always(True), sign=False)
+        release.prepare_pull_request(repository, version, _DATE, confirm=_yes, sign=False)
 
     assert _git(repositories.origin, "branch", "--list", "release/*") == ""
 
@@ -268,9 +289,10 @@ def test_pr_refuses_a_version(repositories, version, message):
 def test_pr_refuses_an_empty_unreleased_section(repositories):
     _commit(repositories.maintainer, {"CHANGELOG.md": "# Change Log\n\n## [Unreleased]\n\n" + _RELEASED[14:]}, "x")
     _git(repositories.maintainer, "push", "origin", "main")
+    repository = repositories.repository
 
     with pytest.raises(release.ReleaseError, match="nothing to release"):
-        release.prepare_pull_request(repositories.repository, "1.1.0", _DATE, confirm=_always(True), sign=False)
+        release.prepare_pull_request(repository, "1.1.0", _DATE, confirm=_yes, sign=False)
 
     assert not repositories.has_branch("release/v1.1.0")
     assert len(_git(repositories.checkout, "worktree", "list").splitlines()) == 1
@@ -278,9 +300,10 @@ def test_pr_refuses_an_empty_unreleased_section(repositories):
 
 def test_pr_refuses_an_existing_release_branch(repositories):
     _git(repositories.maintainer, "push", "origin", "main:refs/heads/release/v1.1.0")
+    repository = repositories.repository
 
     with pytest.raises(release.ReleaseError, match=re.escape("the branch release/v1.1.0 already exists")):
-        release.prepare_pull_request(repositories.repository, "1.1.0", _DATE, confirm=_always(True), sign=False)
+        release.prepare_pull_request(repository, "1.1.0", _DATE, confirm=_yes, sign=False)
 
 
 def test_pr_uses_the_main_branch_of_the_remote(repositories):
@@ -290,7 +313,7 @@ def test_pr_uses_the_main_branch_of_the_remote(repositories):
     _git(repositories.maintainer, "push", "origin", "main")
 
     release.prepare_pull_request(
-        repositories.repository, "1.1.0", _DATE, confirm=_always(True), open_pr=lambda *args: None, sign=False
+        repositories.repository, "1.1.0", _DATE, confirm=_yes, open_pr=lambda *args: None, sign=False
     )
 
     assert _git(repositories.origin, "rev-parse", "release/v1.1.0^") == later
@@ -301,7 +324,7 @@ def test_pr_uses_the_main_branch_of_the_remote(repositories):
 
 def _open_release_pull_request(repositories: Repositories) -> None:
     release.prepare_pull_request(
-        repositories.repository, "1.1.0", _DATE, confirm=_always(True), open_pr=lambda *args: None, sign=False
+        repositories.repository, "1.1.0", _DATE, confirm=_yes, open_pr=lambda *args: None, sign=False
     )
 
 
@@ -311,7 +334,7 @@ def test_tag_the_commit_of_the_merged_pull_request(repositories):
     _commit(repositories.maintainer, {"other.txt": "later"}, "feat: merged after the release (#4)")
     _git(repositories.maintainer, "push", "origin", "main")
 
-    assert release.tag_release(repositories.repository, "1.1.0", confirm=_always(True), sign=False)
+    assert release.tag_release(repositories.repository, "1.1.0", confirm=_yes, sign=False)
 
     assert _git(repositories.origin, "rev-parse", "v1.1.0^{commit}") == merged
     assert _git(repositories.origin, "cat-file", "-t", "v1.1.0") == "tag"
@@ -322,9 +345,10 @@ def test_tag_the_commit_of_the_merged_pull_request(repositories):
 
 def test_tag_before_the_merge_fails(repositories):
     _open_release_pull_request(repositories)
+    repository = repositories.repository
 
     with pytest.raises(release.ReleaseError, match="merge the pull request"):
-        release.tag_release(repositories.repository, "1.1.0", confirm=_always(True), sign=False)
+        release.tag_release(repository, "1.1.0", confirm=_yes, sign=False)
 
     assert not repositories.has_tag(repositories.origin, "v1.1.0")
 
@@ -337,9 +361,10 @@ def test_tag_a_version_that_is_not_the_first_section_fails(repositories):
     changelog = changelog.replace("## [1.0.0]", "## [1.2.0] - 03/12/2026\n\n### Fixed\n\n - fix: x.\n\n## [1.0.0]")
     _commit(repositories.maintainer, {"CHANGELOG.md": changelog}, "docs: misplaced section")
     _git(repositories.maintainer, "push", "origin", "main")
+    repository = repositories.repository
 
     with pytest.raises(release.ReleaseError, match=r"first versioned section .* is 1\.1\.0, not 1\.2\.0"):
-        release.tag_release(repositories.repository, "1.2.0", confirm=_always(True), sign=False)
+        release.tag_release(repository, "1.2.0", confirm=_yes, sign=False)
 
     assert not repositories.has_tag(repositories.origin, "v1.2.0")
 
@@ -348,7 +373,7 @@ def test_tag_not_confirmed_pushes_nothing(repositories):
     _open_release_pull_request(repositories)
     repositories.merge("release/v1.1.0")
 
-    assert not release.tag_release(repositories.repository, "1.1.0", confirm=_always(False), sign=False)
+    assert not release.tag_release(repositories.repository, "1.1.0", confirm=_no, sign=False)
 
     assert not repositories.has_tag(repositories.origin, "v1.1.0")
     assert not repositories.has_tag(repositories.checkout, "v1.1.0")
@@ -360,16 +385,19 @@ def test_tag_that_cannot_be_pushed_is_deleted(repositories):
     hook = repositories.origin / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
+    repository = repositories.repository
 
     with pytest.raises(release.ReleaseError, match=re.escape("git push origin refs/tags/v1.1.0")):
-        release.tag_release(repositories.repository, "1.1.0", confirm=_always(True), sign=False)
+        release.tag_release(repository, "1.1.0", confirm=_yes, sign=False)
 
     assert not repositories.has_tag(repositories.checkout, "v1.1.0")
 
 
 def test_tag_refuses_a_released_version(repositories):
+    repository = repositories.repository
+
     with pytest.raises(release.ReleaseError, match=re.escape("the tag v1.0.0 already exists")):
-        release.tag_release(repositories.repository, "1.0.0", confirm=_always(True), sign=False)
+        release.tag_release(repository, "1.0.0", confirm=_yes, sign=False)
 
 
 def test_main_refuses_an_invalid_version():

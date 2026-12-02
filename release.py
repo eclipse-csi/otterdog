@@ -51,10 +51,10 @@ UNRELEASED = "## [Unreleased]"
 
 log = logging.getLogger("release")
 
-_VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+_VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 # ffurrer2/extract-release-notes (publish.yml) takes the first section whose heading starts with a version
-_VERSIONED_HEADING = re.compile(r"^#+ \[[vV]?([0-9][^\]]*)\]", re.MULTILINE)
+_VERSIONED_HEADING = re.compile(r"^#+ \[[vV]?(\d[^\]]*)\]", re.MULTILINE)
 _GITHUB_URL = re.compile(r"github\.com[:/](?P<slug>[^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 
 
@@ -77,6 +77,11 @@ def parse_version(value: str) -> tuple[int, int, int]:
     if match is None:
         raise ReleaseError(f"invalid version '{value}', expected X.Y.Z, e.g. 1.10.0")
     return int(match[1]), int(match[2]), int(match[3])
+
+
+def normalize_version(value: str) -> str:
+    """Return the version ``X.Y.Z`` built from its numbers, so that git only gets digits and dots from it."""
+    return ".".join(map(str, parse_version(value)))
 
 
 def first_version(changelog: str) -> str | None:
@@ -154,12 +159,15 @@ def github_slug(url: str) -> str | None:
 
 def find_repository(path: Path, remote: str | None = None) -> Repository:
     """Return the checkout with ``remote``, or with its only remote of eclipse-csi/otterdog."""
+    names = git(path, "remote").split()
     if remote is not None:
-        return Repository(path, remote, github_slug(git(path, "remote", "get-url", remote)))
+        # the name given to git comes from its own list: a value such as --upload-pack=... would be an option
+        name = next((candidate for candidate in names if candidate == remote), None)
+        if name is None:
+            raise ReleaseError(f"no remote named '{remote}', the remotes are: {', '.join(names) or 'none'}")
+        return Repository(path, name, github_slug(git(path, "remote", "get-url", name)))
     remotes = [
-        name
-        for name in git(path, "remote").split()
-        if (github_slug(git(path, "remote", "get-url", name)) or "").lower() == REPOSITORY
+        name for name in names if (github_slug(git(path, "remote", "get-url", name)) or "").lower() == REPOSITORY
     ]
     if len(remotes) != 1:
         found = f"several: {', '.join(remotes)}" if remotes else "none"
@@ -230,7 +238,7 @@ def prepare_pull_request(
     Returns:
         False when the push was not confirmed: nothing was pushed then.
     """
-    parse_version(version)
+    version = normalize_version(version)
     base = _fetch(repository)
     _check_new_version(repository, version)
     branch = f"release/v{version}"
@@ -288,7 +296,7 @@ def tag_release(
     Returns:
         False when the push was not confirmed: nothing was pushed then.
     """
-    parse_version(version)
+    version = normalize_version(version)
     head = _fetch(repository)
     _check_new_version(repository, version)
     commit = release_commit(repository, version, head)
@@ -344,12 +352,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
-        parse_version(options.version)
+        version = normalize_version(options.version)
         repository = find_repository(ROOT, options.remote)
         if options.command == "pr":
-            prepare_pull_request(repository, options.version, datetime.date.today(), confirm=ask)
+            prepare_pull_request(repository, version, datetime.date.today(), confirm=ask)
         else:
-            tag_release(repository, options.version, confirm=ask)
+            tag_release(repository, version, confirm=ask)
     except ReleaseError as exc:
         raise SystemExit(f"error: {exc}") from None
     return 0
