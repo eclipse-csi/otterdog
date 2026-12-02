@@ -548,7 +548,7 @@ async def test_attach_fails_if_no_configuration_is_attached_after_60s(
 
     assert next(statuses, None) is None
     # the last check is not followed by a wait
-    assert sum(c.args[0] for c in no_sleep.await_args_list) == 60
+    assert [call.args[0] for call in no_sleep.await_args_list] == [1, 2, 3, 4] + [5] * 10
 
 
 async def test_attach_is_sent_again_while_another_enablement_event_is_in_progress(
