@@ -1,4 +1,4 @@
-.PHONY: init test check clean build-image init-minikube check-kube-context dev-webapp dev-webapp-ts dev-webapp-tunnel dev-webapp-tunnel-local dev-webapp-ngrok dev-webapp-ngrok-local clean-ingress-finalizers clean-tailscale-proxies clean-webapp docs docs-serve docs-serve-dev docs-serve-tunnel docs-serve-ngrok playground-examples help
+.PHONY: init test check clean build-image init-minikube check-kube-context dev-webapp dev-webapp-ts dev-webapp-tunnel dev-webapp-tunnel-local dev-webapp-ngrok dev-webapp-ngrok-local clean-ingress-finalizers clean-tailscale-proxies clean-webapp docs docs-serve docs-serve-dev docs-serve-tunnel docs-serve-ngrok playground-examples release-pr release-tag help
 
 PIPX := $(shell command -v pipx --version 2> /dev/null)
 POETRY := $(shell command -v poetry 2> /dev/null)
@@ -148,6 +148,15 @@ docs-serve-ngrok:  ## Serve the documentation, Playground links target the webap
 
 playground-examples:  ## Update the examples listed by the Playground from the configuration guides
 	poetry run python docs_playground.py
+
+# a release (docs/developing_otterdog/release_process.md): VERSION must be given, it defaults to the version of poetry
+release-pr:  ## Open the pull request of the release: make release-pr VERSION=X.Y.Z [REMOTE=<remote>]
+	@if [ "$(origin VERSION)" != "command line" ]; then echo 'Error: give the version, make release-pr VERSION=X.Y.Z'; exit 1; fi
+	poetry run python release.py pr "$(VERSION)" $(if $(REMOTE),--remote "$(REMOTE)")
+
+release-tag:  ## Once that pull request is merged, push the tag of the release: make release-tag VERSION=X.Y.Z [REMOTE=<remote>]
+	@if [ "$(origin VERSION)" != "command line" ]; then echo 'Error: give the version, make release-tag VERSION=X.Y.Z'; exit 1; fi
+	poetry run python release.py tag "$(VERSION)" $(if $(REMOTE),--remote "$(REMOTE)")
 
 help:  ## Show this help
 	@grep -h -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'

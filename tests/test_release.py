@@ -1,0 +1,377 @@
+#  *******************************************************************************
+#  Copyright (c) 2026 Eclipse Foundation and others.
+#  This program and the accompanying materials are made available
+#  under the terms of the Eclipse Public License 2.0
+#  which is available at http://www.eclipse.org/legal/epl-v20.html
+#  SPDX-License-Identifier: EPL-2.0
+#  *******************************************************************************
+
+import datetime
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+import release
+
+_DATE = datetime.date(2026, 12, 2)
+_GIT = shutil.which("git") or "git"
+
+_RELEASED = """# Change Log
+
+## [1.0.0] - 01/01/2026
+
+### Added
+
+ - feat: the first feature.
+"""
+
+_UNRELEASED = """# Change Log
+
+Notable changes.
+
+## [Unreleased]
+
+### Added
+
+ - feat: a feature ([#2](https://github.com/eclipse-csi/otterdog/pull/2)).
+
+### Fixed
+
+ - fix: a bug.
+
+## [1.0.0] - 01/01/2026
+
+### Added
+
+ - feat: the first feature.
+"""
+
+
+def _git(path: Path, *args: str) -> str:
+    result = subprocess.run([_GIT, *args], cwd=path, check=True, capture_output=True, text=True)  # noqa: S603
+    return result.stdout.strip()
+
+
+def _commit(path: Path, files: dict[str, str], message: str) -> str:
+    for name, content in files.items():
+        (path / name).write_text(content)
+    _git(path, "add", *files)
+    _git(path, "commit", "--message", message)
+    return _git(path, "rev-parse", "HEAD")
+
+
+@dataclass
+class Repositories:
+    origin: Path  # stands for GitHub
+    maintainer: Path  # merges the pull requests
+    checkout: Path  # where the release commands run
+
+    @property
+    def repository(self) -> release.Repository:
+        return release.Repository(self.checkout, "origin")
+
+    def has_branch(self, branch: str) -> bool:
+        return bool(_git(self.origin, "branch", "--list", branch))
+
+    def has_tag(self, path: Path, tag: str) -> bool:
+        return bool(_git(path, "tag", "--list", tag))
+
+    def merge(self, branch: str) -> str:
+        """Squash and merge ``branch`` into main, as GitHub does, and return the new commit of main."""
+        _git(self.maintainer, "fetch", "origin")
+        _git(self.maintainer, "merge", "--squash", f"origin/{branch}")
+        _git(self.maintainer, "commit", "--message", "docs: changelog (#3)")
+        _git(self.maintainer, "push", "origin", "main")
+        return _git(self.maintainer, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repositories(tmp_path, monkeypatch) -> Repositories:
+    config = tmp_path / "gitconfig"
+    config.write_text(
+        "[user]\n\tname = Release Test\n\temail = release@example.org\n"
+        "[init]\n\tdefaultBranch = main\n"
+        "[commit]\n\tgpgsign = false\n"
+        "[tag]\n\tgpgsign = false\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.delenv(name, raising=False)
+
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", str(origin))
+    maintainer = tmp_path / "maintainer"
+    _git(tmp_path, "clone", str(origin), str(maintainer))
+    _commit(maintainer, {"CHANGELOG.md": _RELEASED}, "docs: changelog 1.0.0")
+    _git(maintainer, "tag", "--annotate", "--message", "Release version 1.0.0", "v1.0.0")
+    _commit(maintainer, {"CHANGELOG.md": _UNRELEASED}, "feat: a feature (#2)")
+    _git(maintainer, "push", "--tags", "origin", "main")
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", str(origin), str(checkout))
+    return Repositories(origin, maintainer, checkout)
+
+
+def _always(answer: bool):
+    return lambda question: answer
+
+
+# CHANGELOG.md
+
+
+def test_release_changelog():
+    assert release.release_changelog(_UNRELEASED, "1.1.0", _DATE) == _UNRELEASED.replace(
+        "## [Unreleased]\n", "## [Unreleased]\n\n## [1.1.0] - 02/12/2026\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("changelog", "message"),
+    [
+        (_RELEASED, "must have one '## \\[Unreleased\\]' section, it has 0"),
+        (_UNRELEASED + "\n## [Unreleased]\n", "it has 2"),
+        ("# Change Log\n\n## [Unreleased]\n\n## [1.0.0] - 01/01/2026\n", "has no entry"),
+        ("## [Unreleased]\n\n### Added\n\n### Fixed\n\n - fix: a bug.\n", "subsection '### Added' .* is empty"),
+        ("## [Unreleased]\n\n### Added\n\n - feat: a feature.\n\n### Fixed\n", "subsection '### Fixed' .* is empty"),
+        ("## [Unreleased]\n\n - feat: a feature.\n", "entries outside of a subsection"),
+        ("## [1.0.0] - 01/01/2026\n\n## [Unreleased]\n\n### Added\n\n - a\n", "must come before the released"),
+        (_UNRELEASED.replace("1.0.0", "1.1.0"), "already has a section for 1.1.0"),
+    ],
+)
+def test_release_changelog_refuses(changelog, message):
+    with pytest.raises(release.ReleaseError, match=message):
+        release.release_changelog(changelog, "1.1.0", _DATE)
+
+
+@pytest.mark.parametrize(
+    ("changelog", "version"),
+    [
+        (_UNRELEASED, "1.0.0"),
+        (release.release_changelog(_UNRELEASED, "1.1.0", _DATE), "1.1.0"),
+        ("# Change Log\n\n## [Unreleased]\n", None),
+    ],
+)
+def test_first_version(changelog, version):
+    assert release.first_version(changelog) == version
+
+
+@pytest.mark.parametrize("version", ["v1.2.3", "1.2", "1.2.3.dev1", "1.2.3-rc1", ""])
+def test_parse_version_refuses(version):
+    with pytest.raises(release.ReleaseError, match=re.escape("expected X.Y.Z")):
+        release.parse_version(version)
+
+
+@pytest.mark.parametrize(
+    ("url", "slug"),
+    [
+        ("https://github.com/eclipse-csi/otterdog", "eclipse-csi/otterdog"),
+        ("https://github.com/eclipse-csi/otterdog.git", "eclipse-csi/otterdog"),
+        ("git@github.com:eclipse-csi/otterdog.git", "eclipse-csi/otterdog"),
+        ("ssh://git@github.com/eclipse-csi/otterdog/", "eclipse-csi/otterdog"),
+        ("../origin.git", None),
+    ],
+)
+def test_github_slug(url, slug):
+    assert release.github_slug(url) == slug
+
+
+# remote
+
+
+def test_find_repository(repositories):
+    checkout = repositories.checkout
+    _git(checkout, "remote", "add", "fork", "git@github.com:someone/otterdog.git")
+    with pytest.raises(release.ReleaseError, match="found none"):
+        release.find_repository(checkout)
+
+    _git(checkout, "remote", "add", "upstream", "https://github.com/Eclipse-CSI/otterdog.git")
+    assert release.find_repository(checkout) == release.Repository(checkout, "upstream", "eclipse-csi/otterdog")
+    assert release.find_repository(checkout, "origin") == release.Repository(checkout, "origin", None)
+
+    _git(checkout, "remote", "add", "other", "git@github.com:eclipse-csi/otterdog.git")
+    with pytest.raises(release.ReleaseError, match="found several") as error:
+        release.find_repository(checkout)
+    assert "other" in str(error.value)
+    assert "upstream" in str(error.value)
+
+
+# release pull request
+
+
+def test_pr_pushes_the_release_commit_to_its_branch(repositories):
+    head = _git(repositories.checkout, "rev-parse", "HEAD")
+    opened = []
+
+    done = release.prepare_pull_request(
+        repositories.repository,
+        "1.1.0",
+        _DATE,
+        confirm=_always(True),
+        open_pr=lambda *args: opened.append(args),
+        sign=False,
+    )
+
+    assert done
+    assert opened == [(repositories.repository, "release/v1.1.0", "1.1.0")]
+    origin = repositories.origin
+    assert _git(origin, "show", "release/v1.1.0:CHANGELOG.md") + "\n" == release.release_changelog(
+        _UNRELEASED, "1.1.0", _DATE
+    )
+    assert _git(origin, "rev-parse", "release/v1.1.0^") == _git(origin, "rev-parse", "main")
+    assert _git(origin, "log", "-1", "--format=%B", "release/v1.1.0") == (
+        "docs: changelog 1.1.0\n\nSigned-off-by: Release Test <release@example.org>"
+    )
+    assert _git(origin, "diff", "--name-only", "main", "release/v1.1.0") == "CHANGELOG.md"
+    # the checkout is left as it is
+    assert _git(repositories.checkout, "rev-parse", "HEAD") == head
+    assert _git(repositories.checkout, "status", "--porcelain") == ""
+    assert len(_git(repositories.checkout, "worktree", "list").splitlines()) == 1
+
+
+def test_pr_not_confirmed_pushes_nothing(repositories):
+    opened = []
+
+    done = release.prepare_pull_request(
+        repositories.repository,
+        "1.1.0",
+        _DATE,
+        confirm=_always(False),
+        open_pr=lambda *args: opened.append(args),
+        sign=False,
+    )
+
+    assert not done
+    assert opened == []
+    assert not repositories.has_branch("release/v1.1.0")
+    assert len(_git(repositories.checkout, "worktree", "list").splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("version", "message"),
+    [
+        ("1.0.0", "the tag v1.0.0 already exists"),
+        ("0.9.0", "0.9.0 is not higher than the last release, 1.0.0"),
+        ("1.1", "expected X.Y.Z"),
+    ],
+)
+def test_pr_refuses_a_version(repositories, version, message):
+    with pytest.raises(release.ReleaseError, match=message):
+        release.prepare_pull_request(repositories.repository, version, _DATE, confirm=_always(True), sign=False)
+
+    assert _git(repositories.origin, "branch", "--list", "release/*") == ""
+
+
+def test_pr_refuses_an_empty_unreleased_section(repositories):
+    _commit(repositories.maintainer, {"CHANGELOG.md": "# Change Log\n\n## [Unreleased]\n\n" + _RELEASED[14:]}, "x")
+    _git(repositories.maintainer, "push", "origin", "main")
+
+    with pytest.raises(release.ReleaseError, match="nothing to release"):
+        release.prepare_pull_request(repositories.repository, "1.1.0", _DATE, confirm=_always(True), sign=False)
+
+    assert not repositories.has_branch("release/v1.1.0")
+    assert len(_git(repositories.checkout, "worktree", "list").splitlines()) == 1
+
+
+def test_pr_refuses_an_existing_release_branch(repositories):
+    _git(repositories.maintainer, "push", "origin", "main:refs/heads/release/v1.1.0")
+
+    with pytest.raises(release.ReleaseError, match=re.escape("the branch release/v1.1.0 already exists")):
+        release.prepare_pull_request(repositories.repository, "1.1.0", _DATE, confirm=_always(True), sign=False)
+
+
+def test_pr_uses_the_main_branch_of_the_remote(repositories):
+    # the checkout is behind and on another branch: the release is based on main of the remote
+    _git(repositories.checkout, "switch", "--create", "work", "HEAD~1")
+    later = _commit(repositories.maintainer, {"other.txt": "later"}, "feat: later (#4)")
+    _git(repositories.maintainer, "push", "origin", "main")
+
+    release.prepare_pull_request(
+        repositories.repository, "1.1.0", _DATE, confirm=_always(True), open_pr=lambda *args: None, sign=False
+    )
+
+    assert _git(repositories.origin, "rev-parse", "release/v1.1.0^") == later
+
+
+# release tag
+
+
+def _open_release_pull_request(repositories: Repositories) -> None:
+    release.prepare_pull_request(
+        repositories.repository, "1.1.0", _DATE, confirm=_always(True), open_pr=lambda *args: None, sign=False
+    )
+
+
+def test_tag_the_commit_of_the_merged_pull_request(repositories):
+    _open_release_pull_request(repositories)
+    merged = repositories.merge("release/v1.1.0")
+    _commit(repositories.maintainer, {"other.txt": "later"}, "feat: merged after the release (#4)")
+    _git(repositories.maintainer, "push", "origin", "main")
+
+    assert release.tag_release(repositories.repository, "1.1.0", confirm=_always(True), sign=False)
+
+    assert _git(repositories.origin, "rev-parse", "v1.1.0^{commit}") == merged
+    assert _git(repositories.origin, "cat-file", "-t", "v1.1.0") == "tag"
+    assert _git(repositories.origin, "tag", "--list", "--format=%(contents:subject)", "v1.1.0") == (
+        "Release version 1.1.0"
+    )
+
+
+def test_tag_before_the_merge_fails(repositories):
+    _open_release_pull_request(repositories)
+
+    with pytest.raises(release.ReleaseError, match="merge the pull request"):
+        release.tag_release(repositories.repository, "1.1.0", confirm=_always(True), sign=False)
+
+    assert not repositories.has_tag(repositories.origin, "v1.1.0")
+
+
+def test_tag_a_version_that_is_not_the_first_section_fails(repositories):
+    _open_release_pull_request(repositories)
+    repositories.merge("release/v1.1.0")
+    changelog = (repositories.maintainer / "CHANGELOG.md").read_text()
+    # a section added below the latest one would not be the notes of the GitHub release
+    changelog = changelog.replace("## [1.0.0]", "## [1.2.0] - 03/12/2026\n\n### Fixed\n\n - fix: x.\n\n## [1.0.0]")
+    _commit(repositories.maintainer, {"CHANGELOG.md": changelog}, "docs: misplaced section")
+    _git(repositories.maintainer, "push", "origin", "main")
+
+    with pytest.raises(release.ReleaseError, match=r"first versioned section .* is 1\.1\.0, not 1\.2\.0"):
+        release.tag_release(repositories.repository, "1.2.0", confirm=_always(True), sign=False)
+
+    assert not repositories.has_tag(repositories.origin, "v1.2.0")
+
+
+def test_tag_not_confirmed_pushes_nothing(repositories):
+    _open_release_pull_request(repositories)
+    repositories.merge("release/v1.1.0")
+
+    assert not release.tag_release(repositories.repository, "1.1.0", confirm=_always(False), sign=False)
+
+    assert not repositories.has_tag(repositories.origin, "v1.1.0")
+    assert not repositories.has_tag(repositories.checkout, "v1.1.0")
+
+
+def test_tag_that_cannot_be_pushed_is_deleted(repositories):
+    _open_release_pull_request(repositories)
+    repositories.merge("release/v1.1.0")
+    hook = repositories.origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+
+    with pytest.raises(release.ReleaseError, match=re.escape("git push origin refs/tags/v1.1.0")):
+        release.tag_release(repositories.repository, "1.1.0", confirm=_always(True), sign=False)
+
+    assert not repositories.has_tag(repositories.checkout, "v1.1.0")
+
+
+def test_tag_refuses_a_released_version(repositories):
+    with pytest.raises(release.ReleaseError, match=re.escape("the tag v1.0.0 already exists")):
+        release.tag_release(repositories.repository, "1.0.0", confirm=_always(True), sign=False)
+
+
+def test_main_refuses_an_invalid_version():
+    with pytest.raises(SystemExit, match=re.escape("error: invalid version '1.2'")):
+        release.main(["pr", "1.2"])

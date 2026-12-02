@@ -152,9 +152,9 @@ operators of the webapp and its GitHub App.
 - The exception is a `### Security` entry for an advisory: its fix is merged from the private fork of the advisory,
   without a pull request in that list, so the entry links the advisory and credits the reporter and the authors of
   the fix (see the entry of GHSA-886p-g538-rcmp in 1.8.0).
-- The release commit renames `## [Unreleased]` to `## [X.Y.Z] - DD/MM/YYYY` and opens a new empty `[Unreleased]`
-  (`docs/developing_otterdog/release_process.md`): do not do that yourself. Do not edit released sections unless the
-  user asks: they are the notes of a published release.
+- A release renames `## [Unreleased]` to `## [X.Y.Z] - DD/MM/YYYY` and opens a new empty `[Unreleased]` in a pull
+  request of its own, made by `make release-pr` (`docs/developing_otterdog/release_process.md`): never do that in
+  another change. Do not edit released sections unless the user asks: they are the notes of a published release.
 
 ## Commands
 
@@ -170,6 +170,7 @@ operators of the webapp and its GitHub App.
 | Build the documentation (strict)                              | `make docs`                                                |
 | Serve the documentation locally                               | `make docs-serve`                                          |
 | Regenerate the Playground catalogs from the docs              | `make playground-examples`                                 |
+| Release, committers only: open its pull request, then tag its merged commit (both push to GitHub) | `make release-pr VERSION=X.Y.Z`, `make release-tag VERSION=X.Y.Z` |
 
 CI (`.github/workflows/build.yml`) runs pytest on Python 3.11 to 3.14 (`pytest -ra -n auto --dist worksteal tests`),
 with the Playground end-to-end tests in Firefox on 3.14 only. It also builds the webapp assets and runs `npm test`,
@@ -190,6 +191,8 @@ ran and which did not (the pull request template asks for it).
   first run `make playground-examples`, then `tests/test_docs_examples.py` and `tests/test_docs_playground.py`.
 - **Webapp front-end** (`otterdog/webapp/static/src/`): run `npm test` and `npm run build`. The end-to-end tests
   (`poetry run pytest tests/webapp/playground`) are skipped unless the assets are built and Firefox is installed.
+- **Release tooling** (`release.py`, the `release-*` targets of the `Makefile`): run
+  `poetry run pytest tests/test_release.py`, which runs git on local repositories only.
 - **Workflows** (`.github/workflows/`): pin every `uses:` to a full commit SHA with a trailing `# vX.Y.Z` comment
   (Dependabot maintains both; the exceptions are policies in `.github/zizmor.yml`), set `persist-credentials: false`
   on every `actions/checkout`, and pass `${{ }}` expressions to `run:` through `env:`, never inline. Then run
@@ -268,6 +271,9 @@ or `--delete-resources` unless the request names them too.
       (`dev/scripts/remove-ts-machines.sh`).
     - `make init` sets the global Poetry option `virtualenvs.in-project` and overwrites the link
       `~/.local/bin/otterdog`.
+- **Releases**: `make release-pr` pushes a branch to `eclipse-csi/otterdog` and opens a pull request, and
+  `make release-tag` pushes a tag, which publishes the release to PyPI and to the container registry at once. Never
+  run them unless the user asks for that release.
 - Do not push, open or update pull requests, or post comments or reviews on GitHub without an explicit request.
 
 ## Skills
