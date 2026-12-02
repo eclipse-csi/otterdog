@@ -130,7 +130,8 @@ operators of the webapp and its GitHub App.
 
 - New entries go under `## [Unreleased]`, in `### Security`, `### Added`, `### Changed`, `### Deprecated`,
   `### Removed` or `### Fixed`, in that order. Read the whole section first and append to an existing subsection; add
-  one only if it is missing.
+  one only if it is missing. After updating a branch from `main`, check that its entry is still under
+  `## [Unreleased]`: git can leave it under a version released in the meantime, without any conflict.
 - **One line per change**: the conventional prefix of the change (`feat(cli):`, `fix(rest):`), what changed and why
   it matters to users, then links to the issue and the pull request, e.g.
   `([#945](https://github.com/eclipse-csi/otterdog/issues/945), [#946](https://github.com/eclipse-csi/otterdog/pull/946))`.

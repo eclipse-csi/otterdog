@@ -11,15 +11,21 @@
 Each pull request adds its entry under ``## [Unreleased]`` of CHANGELOG.md, so a release only gives that section a
 version (docs/developing_otterdog/release_process.md). ``make release-pr`` and ``make release-tag`` run it.
 
-* ``pr`` checks that X.Y.Z is higher than every released version and that the ``[Unreleased]`` section of ``main``
-  has entries, all in subsections, and no empty subsection. It commits CHANGELOG.md with that section renamed to
-  ``## [X.Y.Z] - DD/MM/YYYY`` (today) below a new empty ``## [Unreleased]``, in a temporary worktree of ``main``, so
-  the checkout is left as it is. After a confirmation, it pushes the commit to the branch ``release/vX.Y.Z`` and opens
-  its pull request with ``gh``, or prints the link to open it: ``main`` only changes through pull requests.
-* ``tag``, once that pull request is merged, finds the commit of ``main`` that adds ``## [X.Y.Z]`` to CHANGELOG.md,
-  checks that it is the first versioned section there (the notes of the GitHub release), and after a confirmation
-  pushes the signed tag ``vX.Y.Z`` on that commit, which starts the Publish workflow. The commits merged after it are
-  not part of the release. A tag can be neither moved nor deleted (ruleset ``tags-protection``).
+* ``pr`` checks that X.Y.Z is higher than every released version, that no entry was added to the section of the last
+  release after its tag, and that the ``[Unreleased]`` section of ``main`` has entries, all in subsections, and no
+  empty subsection. It commits CHANGELOG.md with that section renamed to ``## [X.Y.Z] - DD/MM/YYYY`` (today) below a
+  new empty ``## [Unreleased]``, in a temporary worktree of ``main``, so the checkout is left as it is. After a
+  confirmation, it pushes the commit to the branch ``release/vX.Y.Z`` and opens its pull request with ``gh``, or
+  prints the link to open it: ``main`` only changes through pull requests.
+* ``tag``, once that pull request is squash-merged, finds the commit of ``main`` that adds ``## [X.Y.Z]`` to
+  CHANGELOG.md, checks that it is the first versioned section there (the notes of the GitHub release) and that no
+  later commit of ``main`` changed it, and after a confirmation pushes the signed tag ``vX.Y.Z`` on that commit, which
+  starts the Publish workflow. The commits merged after it are not part of the release. A tag can be neither moved
+  nor deleted (ruleset ``tags-protection``).
+
+A pull request opened before a release and merged after it can put its entry under the released version without any
+conflict: git applies it next to the same lines, which the release moved under ``## [X.Y.Z]``. Both checks of the
+section catch it.
 
 The remote is the one of eclipse-csi/otterdog among the remotes of the checkout, unless ``--remote`` names it. The
 commit and the tag are signed with the key of the committer, and the commit is signed off.
@@ -36,6 +42,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -55,6 +62,7 @@ _VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 # ffurrer2/extract-release-notes (publish.yml) takes the first section whose heading starts with a version
 _VERSIONED_HEADING = re.compile(r"^#+ \[[vV]?(\d[^\]]*)\]", re.MULTILINE)
+_ENTRY = re.compile(r"^\s*[-*+] ")
 _GITHUB_URL = re.compile(r"github\.com[:/](?P<slug>[^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 
 
@@ -90,9 +98,25 @@ def first_version(changelog: str) -> str | None:
     return match[1] if match else None
 
 
+def section(changelog: str, version: str) -> str | None:
+    """Return the section of ``version``, from its heading to the next section."""
+    lines = changelog.splitlines(keepends=True)
+    heading = re.compile(rf"^#+ \[{re.escape(version)}\]")
+    start = next((index for index, line in enumerate(lines) if heading.match(line)), None)
+    if start is None:
+        return None
+    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
+    return "".join(lines[start:end])
+
+
 def has_section(changelog: str, version: str) -> bool:
     """Tell whether the changelog has a section for ``version``."""
-    return re.search(rf"^#+ \[{re.escape(version)}\]", changelog, re.MULTILINE) is not None
+    return section(changelog, version) is not None
+
+
+def entries(text: str) -> list[str]:
+    """Return the entries of a section, without their indentation."""
+    return [line.strip() for line in text.splitlines() if _ENTRY.match(line)]
 
 
 def release_changelog(changelog: str, version: str, date: datetime.date) -> str:
@@ -176,30 +200,73 @@ def find_repository(path: Path, remote: str | None = None) -> Repository:
 
 
 def _fetch(repository: Repository) -> str:
-    """Fetch ``main`` and the tags of the remote, and return the commit of ``main``."""
+    """Fetch ``main`` of the remote and return its commit; its tags are read with ``ls-remote``."""
     tracking = f"refs/remotes/{repository.remote}/{MAIN}"
-    git(repository.path, "fetch", "--tags", repository.remote, f"+refs/heads/{MAIN}:{tracking}")
+    git(repository.path, "fetch", "--no-tags", repository.remote, f"+refs/heads/{MAIN}:{tracking}")
     return git(repository.path, "rev-parse", tracking).strip()
 
 
-def _check_new_version(repository: Repository, version: str) -> None:
+def _remote_tags(repository: Repository) -> dict[str, str]:
+    """Return the tags of the remote, with the object each one points to."""
+    output = git(repository.path, "ls-remote", "--tags", "--refs", repository.remote)
+    tags = {}
+    for line in output.splitlines():
+        object_id, _, ref = line.partition("\t")
+        if ref:
+            tags[ref.removeprefix("refs/tags/")] = object_id
+    return tags
+
+
+def _check_new_version(repository: Repository, version: str) -> tuple[str, str] | None:
+    """Refuse ``version`` unless it is higher than every release; return the tag of the last one and its object."""
     tag = f"v{version}"
     if _succeeds(repository.path, "rev-parse", "--quiet", "--verify", f"refs/tags/{tag}"):
         raise ReleaseError(f"the tag {tag} already exists (if it was only created locally: git tag -d {tag})")
-    released = [
-        (int(match[1]), int(match[2]), int(match[3]))
-        for match in map(_TAG.match, git(repository.path, "tag", "--list", "v*").split())
-        if match
-    ]
-    latest = max(released, default=None)
-    if latest is not None and parse_version(version) <= latest:
+    # the releases are the tags of the remote: local tags can come from a fork or from a test
+    tags = _remote_tags(repository)
+    if tag in tags:
+        raise ReleaseError(f"the tag {tag} already exists on {repository.remote}")
+    released = {(int(match[1]), int(match[2]), int(match[3])): match[0] for match in map(_TAG.match, tags) if match}
+    if not released:
+        return None
+    latest = max(released)
+    if parse_version(version) <= latest:
         raise ReleaseError(f"{version} is not higher than the last release, {'.'.join(map(str, latest))}")
+    return released[latest], tags[released[latest]]
 
 
 def _changelog_at(repository_path: Path, commit: str) -> str | None:
     if not _succeeds(repository_path, "cat-file", "-e", f"{commit}:{CHANGELOG}"):
         return None
     return git(repository_path, "show", f"{commit}:{CHANGELOG}")
+
+
+def _check_last_release(repository: Repository, tag: str, object_id: str, changelog: str) -> None:
+    """Refuse when entries were added to the section of the last release after its tag.
+
+    Only added entries count: a released section can be reformatted or have a link fixed later.
+    """
+    version = tag.removeprefix("v")
+    git(repository.path, "fetch", "--no-tags", repository.remote, f"refs/tags/{tag}")
+    released = section(_changelog_at(repository.path, object_id) or "", version)
+    current = section(changelog, version)
+    if released is None or current is None or len(entries(current)) <= len(entries(released)):
+        return
+    added = (Counter(entries(current)) - Counter(entries(released))).elements()
+    raise ReleaseError(
+        f"entries were added to the section {version} of {CHANGELOG} after its tag {tag}, probably by a pull request "
+        f"opened before that release: move them under '{UNRELEASED}' first: {' | '.join(added)}"
+    )
+
+
+def _section_changes(repository: Repository, version: str, start: str, head: str) -> list[str]:
+    """Return the commits of ``start..head`` that change the section of ``version``, as ``<hash> <subject>``."""
+    changes = []
+    for commit in git(repository.path, "rev-list", "--reverse", f"{start}..{head}", "--", CHANGELOG).split():
+        after = section(_changelog_at(repository.path, commit) or "", version)
+        if after != section(_changelog_at(repository.path, f"{commit}^") or "", version):
+            changes.append(git(repository.path, "log", "-1", "--format=%h %s", commit).strip())
+    return changes
 
 
 def open_pull_request(repository: Repository, branch: str, version: str) -> None:
@@ -213,8 +280,8 @@ def open_pull_request(repository: Repository, branch: str, version: str) -> None
         body = (
             f"Release commit of {version}, made by `make release-pr`: the `[Unreleased]` section of {CHANGELOG} "
             f"becomes `[{version}]`, below a new empty `[Unreleased]`.\n\n"
-            f"Merge it with squash or rebase, then run `make release-tag VERSION={version}` to tag the commit it adds "
-            f"to `{MAIN}` (docs/developing_otterdog/release_process.md)."
+            f"Merge it with **Squash and merge**, then run `make release-tag VERSION={version}` to tag the commit it "
+            f"adds to `{MAIN}` (docs/developing_otterdog/release_process.md)."
         )
         command = [gh, "pr", "create", "--repo", repository.slug, "--base", MAIN, "--head", branch]
         command += ["--title", f"docs: changelog {version}", "--body", body]
@@ -240,13 +307,15 @@ def prepare_pull_request(
     """
     version = normalize_version(version)
     base = _fetch(repository)
-    _check_new_version(repository, version)
+    last_release = _check_new_version(repository, version)
     branch = f"release/v{version}"
     if git(repository.path, "ls-remote", "--heads", repository.remote, f"refs/heads/{branch}").strip():
         raise ReleaseError(f"the branch {branch} already exists on {repository.remote}: is its pull request open?")
     changelog = _changelog_at(repository.path, base)
     if changelog is None:
         raise ReleaseError(f"{repository.remote}/{MAIN} has no {CHANGELOG}")
+    if last_release is not None:
+        _check_last_release(repository, *last_release, changelog)
     released = release_changelog(changelog, version, date)
 
     with tempfile.TemporaryDirectory(prefix="otterdog-release-") as directory:
@@ -261,12 +330,13 @@ def prepare_pull_request(
             if not confirm(f"Push this commit to {repository.remote} {branch} and open its pull request?"):
                 log.info("Cancelled: nothing was pushed.")
                 return False
-            git(worktree, "push", repository.remote, f"HEAD:refs/heads/{branch}", capture=False)
+            # push.followTags would also push the local annotated tags of this history, and a v* tag publishes
+            git(worktree, "push", "--no-follow-tags", repository.remote, f"HEAD:refs/heads/{branch}", capture=False)
         finally:
             git(repository.path, "worktree", "remove", "--force", str(worktree))
 
     open_pr(repository, branch, version)
-    log.info("Once the pull request is merged (squash or rebase), run: make release-tag VERSION=%s", version)
+    log.info("Once the pull request is squash-merged, run: make release-tag VERSION=%s", version)
     return True
 
 
@@ -305,6 +375,15 @@ def tag_release(
         raise ReleaseError(
             f"the first versioned section of {CHANGELOG} at {commit[:12]} is {first_version(changelog)}, not {version}"
         )
+    # the tag publishes the section of the commit: a later change of it would be missing from the release notes
+    if section(_changelog_at(repository.path, head) or "", version) != section(changelog, version):
+        changes = "; ".join(_section_changes(repository, version, commit, head))
+        raise ReleaseError(
+            f"the section {version} of {CHANGELOG} on {MAIN} is not the one of {commit[:12]}, which the tag would "
+            f"publish: it was changed by {changes or 'a later commit'}. Move an entry merged after the release under "
+            f"'{UNRELEASED}' with a pull request; the release pull request is merged with squash "
+            "(docs/developing_otterdog/release_process.md)"
+        )
     git(repository.path, "--no-pager", "log", "-1", "--format=%h %s (%an, %ad)", commit, capture=False)
     later = int(git(repository.path, "rev-list", "--count", f"{commit}..{head}").strip())
     if later:
@@ -323,7 +402,7 @@ def tag_release(
         commit,
     )
     try:
-        git(repository.path, "push", repository.remote, f"refs/tags/{tag}", capture=False)
+        git(repository.path, "push", "--no-follow-tags", repository.remote, f"refs/tags/{tag}", capture=False)
     except ReleaseError:
         git(repository.path, "tag", "--delete", tag)
         raise

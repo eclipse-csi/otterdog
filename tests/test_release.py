@@ -10,6 +10,7 @@ import datetime
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,6 +65,15 @@ def _commit(path: Path, files: dict[str, str], message: str) -> str:
     return _git(path, "rev-parse", "HEAD")
 
 
+def _add_unreleased_entry(changelog: str) -> str:
+    return changelog.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n\n - fix: later (#5).\n", 1)
+
+
+def _move_contributed_entry_back(changelog: str) -> str:
+    changelog = changelog.replace(" - feat: contributed (#4).\n", "")
+    return changelog.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Added\n\n - feat: contributed (#4).\n", 1)
+
+
 @dataclass
 class Repositories:
     origin: Path  # stands for GitHub
@@ -80,13 +90,33 @@ class Repositories:
     def has_tag(self, path: Path, tag: str) -> bool:
         return bool(_git(path, "tag", "--list", tag))
 
-    def merge(self, branch: str) -> str:
+    def merge(self, branch: str, message: str = "docs: changelog (#3)") -> str:
         """Squash and merge ``branch`` into main, as GitHub does, and return the new commit of main."""
         _git(self.maintainer, "fetch", "origin")
         _git(self.maintainer, "merge", "--squash", f"origin/{branch}")
-        _git(self.maintainer, "commit", "--message", "docs: changelog (#3)")
+        _git(self.maintainer, "commit", "--message", message)
         _git(self.maintainer, "push", "origin", "main")
         return _git(self.maintainer, "rev-parse", "HEAD")
+
+    def change_changelog(self, edit: Callable[[str], str], message: str) -> str:
+        """Commit an edit of CHANGELOG.md to main and return its commit."""
+        commit = _commit(
+            self.maintainer, {"CHANGELOG.md": edit((self.maintainer / "CHANGELOG.md").read_text())}, message
+        )
+        _git(self.maintainer, "push", "origin", "main")
+        return commit
+
+    def contribute(self) -> None:
+        """Push the branch ``feature`` of a pull request that adds an entry under [Unreleased] of main."""
+        _git(self.maintainer, "switch", "--create", "feature")
+        changelog = (
+            (self.maintainer / "CHANGELOG.md")
+            .read_text()
+            .replace("/pull/2)).\n", "/pull/2)).\n - feat: contributed (#4).\n")
+        )
+        _commit(self.maintainer, {"CHANGELOG.md": changelog}, "feat: contributed")
+        _git(self.maintainer, "push", "origin", "feature")
+        _git(self.maintainer, "switch", "main")
 
 
 @pytest.fixture
@@ -161,6 +191,21 @@ def test_release_changelog_refuses(changelog, message):
 )
 def test_first_version(changelog, version):
     assert release.first_version(changelog) == version
+
+
+def test_section():
+    assert (
+        release.section(_UNRELEASED, "1.0.0") == "## [1.0.0] - 01/01/2026\n\n### Added\n\n - feat: the first feature.\n"
+    )
+    unreleased = release.section(_UNRELEASED, "Unreleased")
+    assert unreleased is not None
+    assert unreleased.startswith("## [Unreleased]\n")
+    assert unreleased.endswith(" - fix: a bug.\n\n")
+    assert release.entries(unreleased) == [
+        "- feat: a feature ([#2](https://github.com/eclipse-csi/otterdog/pull/2)).",
+        "- fix: a bug.",
+    ]
+    assert release.section(_UNRELEASED, "1.0") is None
 
 
 @pytest.mark.parametrize("version", ["v1.2.3", "1.2", "1.2.3.dev1", "1.2.3-rc1", "01.2.3", "1.2.03", "-1.2.3", ""])
@@ -286,6 +331,83 @@ def test_pr_refuses_a_version(repositories, version, message):
     assert _git(repositories.origin, "branch", "--list", "release/*") == ""
 
 
+def test_pr_pushes_no_other_tag(repositories):
+    # with push.followTags, git also pushes the local annotated tags of the pushed history, and a v* tag publishes
+    _git(repositories.checkout, "config", "push.followTags", "true")
+    _git(repositories.checkout, "tag", "--annotate", "--message", "a try", "v1.0.1-try")
+
+    _open_release_pull_request(repositories)
+
+    assert repositories.has_branch("release/v1.1.0")
+    assert _git(repositories.origin, "tag", "--list") == "v1.0.0"
+
+
+def test_pr_refuses_entries_added_to_the_last_release(repositories):
+    # a pull request opened before the release and merged after it: git puts its entry under the released version
+    repositories.contribute()
+    _open_release_pull_request(repositories)
+    merged = repositories.merge("release/v1.1.0")
+    _git(repositories.maintainer, "tag", "--annotate", "--message", "Release version 1.1.0", "v1.1.0", merged)
+    _git(repositories.maintainer, "push", "origin", "v1.1.0")
+    repositories.merge("feature", "feat: contributed (#4)")
+    repositories.change_changelog(_add_unreleased_entry, "fix: later (#5)")
+    changelog = _git(repositories.origin, "show", "main:CHANGELOG.md")
+    assert changelog.index("## [1.1.0]") < changelog.index("feat: contributed") < changelog.index("## [1.0.0]")
+    repository = repositories.repository
+
+    with pytest.raises(
+        release.ReleaseError, match=r"added to the section 1\.1\.0 .* after its tag v1\.1\.0.*contributed"
+    ):
+        release.prepare_pull_request(repository, "1.2.0", _DATE, confirm=_yes, sign=False)
+
+    assert not repositories.has_branch("release/v1.2.0")
+    repositories.change_changelog(_move_contributed_entry_back, "docs: move the entry of #4 to the next release (#6)")
+    assert release.prepare_pull_request(
+        repository, "1.2.0", _DATE, confirm=_yes, open_pr=lambda *args: None, sign=False
+    )
+
+
+def test_pr_accepts_an_edited_entry_of_the_last_release(repositories):
+    _open_release_pull_request(repositories)
+    repositories.merge("release/v1.1.0")
+    release.tag_release(repositories.repository, "1.1.0", confirm=_yes, sign=False)
+
+    def edit(changelog: str) -> str:
+        changelog = changelog.replace(
+            " - fix: a bug.", "- fix: a bug ([#7](https://github.com/eclipse-csi/otterdog/pull/7))."
+        )
+        return _add_unreleased_entry(changelog)
+
+    repositories.change_changelog(edit, "docs: link the fix of 1.1.0 (#6)")
+
+    assert release.prepare_pull_request(
+        repositories.repository, "1.2.0", _DATE, confirm=_yes, open_pr=lambda *args: None, sign=False
+    )
+
+
+def test_pr_ignores_the_local_tags_that_are_not_on_the_remote(repositories):
+    # e.g. a tag of a fork, fetched from another remote
+    _git(repositories.checkout, "tag", "v99.0.0")
+
+    assert release.prepare_pull_request(
+        repositories.repository, "1.1.0", _DATE, confirm=_yes, open_pr=lambda *args: None, sign=False
+    )
+
+    assert repositories.has_branch("release/v1.1.0")
+
+
+def test_tag_refuses_a_version_released_on_the_remote_only(repositories):
+    # released after the checkout was cloned: the checkout does not have the tag
+    _git(repositories.maintainer, "tag", "--annotate", "--message", "Release version 1.0.1", "v1.0.1", "HEAD")
+    _git(repositories.maintainer, "push", "origin", "v1.0.1")
+    repository = repositories.repository
+
+    with pytest.raises(release.ReleaseError, match=re.escape("the tag v1.0.1 already exists on origin")):
+        release.tag_release(repository, "1.0.1", confirm=_yes, sign=False)
+
+    assert not repositories.has_tag(repositories.checkout, "v1.0.1")
+
+
 def test_pr_refuses_an_empty_unreleased_section(repositories):
     _commit(repositories.maintainer, {"CHANGELOG.md": "# Change Log\n\n## [Unreleased]\n\n" + _RELEASED[14:]}, "x")
     _git(repositories.maintainer, "push", "origin", "main")
@@ -332,7 +454,7 @@ def test_tag_the_commit_of_the_merged_pull_request(repositories):
     _open_release_pull_request(repositories)
     merged = repositories.merge("release/v1.1.0")
     _commit(repositories.maintainer, {"other.txt": "later"}, "feat: merged after the release (#4)")
-    _git(repositories.maintainer, "push", "origin", "main")
+    repositories.change_changelog(_add_unreleased_entry, "fix: merged after the release (#5)")
 
     assert release.tag_release(repositories.repository, "1.1.0", confirm=_yes, sign=False)
 
@@ -341,6 +463,56 @@ def test_tag_the_commit_of_the_merged_pull_request(repositories):
     assert _git(repositories.origin, "tag", "--list", "--format=%(contents:subject)", "v1.1.0") == (
         "Release version 1.1.0"
     )
+
+
+def test_tag_pushes_no_other_tag(repositories):
+    _open_release_pull_request(repositories)
+    repositories.merge("release/v1.1.0")
+    _git(repositories.checkout, "config", "push.followTags", "true")
+    _git(repositories.checkout, "tag", "--annotate", "--message", "a try", "v1.0.1-try")
+
+    assert release.tag_release(repositories.repository, "1.1.0", confirm=_yes, sign=False)
+
+    assert _git(repositories.origin, "tag", "--list") == "v1.0.0\nv1.1.0"
+
+
+def test_tag_refuses_a_section_changed_after_the_release_commit(repositories):
+    _open_release_pull_request(repositories)
+    maintainer = repositories.maintainer
+    _git(maintainer, "fetch", "origin")
+    _git(maintainer, "switch", "--create", "release", "origin/release/v1.1.0")
+    changelog = (maintainer / "CHANGELOG.md").read_text()
+    changelog = changelog.replace(
+        " - fix: a bug.", " - fix: a bug ([#7](https://github.com/eclipse-csi/otterdog/pull/7))."
+    )
+    _commit(maintainer, {"CHANGELOG.md": changelog}, "docs: link the fix")
+    # merged with rebase: main gets both commits of the pull request, and the first one adds the section
+    _git(maintainer, "switch", "main")
+    _git(maintainer, "merge", "--ff-only", "release")
+    _git(maintainer, "push", "origin", "main")
+    repository = repositories.repository
+
+    with pytest.raises(release.ReleaseError, match=r"section 1\.1\.0 .* changed by [0-9a-f]+ docs: link the fix\."):
+        release.tag_release(repository, "1.1.0", confirm=_yes, sign=False)
+
+    assert not repositories.has_tag(repositories.origin, "v1.1.0")
+
+
+def test_tag_refuses_an_entry_merged_after_the_release_pull_request(repositories):
+    # a pull request opened before the release and merged after it: git puts its entry under the released version
+    repositories.contribute()
+    _open_release_pull_request(repositories)
+    merged = repositories.merge("release/v1.1.0")
+    repositories.merge("feature", "feat: contributed (#4)")
+    repository = repositories.repository
+
+    with pytest.raises(release.ReleaseError, match=r"changed by [0-9a-f]+ feat: contributed \(#4\)\."):
+        release.tag_release(repository, "1.1.0", confirm=_yes, sign=False)
+
+    assert not repositories.has_tag(repositories.origin, "v1.1.0")
+    repositories.change_changelog(_move_contributed_entry_back, "docs: move the entry of #4 to the next release (#6)")
+    assert release.tag_release(repository, "1.1.0", confirm=_yes, sign=False)
+    assert _git(repositories.origin, "rev-parse", "v1.1.0^{commit}") == merged
 
 
 def test_tag_before_the_merge_fails(repositories):
@@ -387,7 +559,7 @@ def test_tag_that_cannot_be_pushed_is_deleted(repositories):
     hook.chmod(0o755)
     repository = repositories.repository
 
-    with pytest.raises(release.ReleaseError, match=re.escape("git push origin refs/tags/v1.1.0")):
+    with pytest.raises(release.ReleaseError, match=re.escape("git push --no-follow-tags origin refs/tags/v1.1.0")):
         release.tag_release(repository, "1.1.0", confirm=_yes, sign=False)
 
     assert not repositories.has_tag(repositories.checkout, "v1.1.0")

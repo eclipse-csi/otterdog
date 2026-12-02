@@ -161,7 +161,10 @@ of the configuration (Jsonnet, default template, schemas), and the operators of 
    An organization or a repository that requires SHA pinning in the GitHub web UI needs `sha_pinning_required: true` in its configuration, otherwise `apply` disables it.
 ```
 
-When another pull request adds an entry at the same place first, `CHANGELOG.md` conflicts: keep both entries.
+A release renames `## [Unreleased]` to the section of its version. If one is made while your pull request is open,
+update your branch from `main` and check that your entry is still under `## [Unreleased]`: git can merge it under the
+released version without any conflict, and the release tooling then refuses the next release until the entry is
+moved. When `CHANGELOG.md` conflicts with an entry of another pull request, keep both entries.
 
 ## Commit and push your changes
 

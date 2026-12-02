@@ -44,15 +44,17 @@ choose it with `REMOTE=<name>` if you have several. The git commands of step 1 c
     make release-pr VERSION=X.Y.Z
     ```
 
-    The command checks that `X.Y.Z` is higher than every released version, and that the `[Unreleased]` section of
-    `main` has entries, all in subsections, and no empty subsection. It commits `CHANGELOG.md`, signed and signed off,
+    The command checks that `X.Y.Z` is higher than every released version, that no entry was added to the section of
+    the last release after its tag, and that the `[Unreleased]` section of `main` has entries, all in subsections, and
+    no empty subsection. It commits `CHANGELOG.md`, signed and signed off,
     with that section renamed to `## [X.Y.Z] - DD/MM/YYYY` (the date of the day) below a new empty
     `## [Unreleased]`. The commit is made in a temporary worktree of `main` on GitHub, so your checkout does not
     change. After your confirmation, it pushes the commit to the branch `release/vX.Y.Z` and opens the pull request
     `docs: changelog X.Y.Z`.
 
-    Merge it with **Squash and merge** or **Rebase and merge**: the ruleset of `main` requires a linear history.
-    Committers can merge it without waiting for a review.
+    Merge it with **Squash and merge**, also when commits were pushed to it to fix an entry: step 4 tags the commit
+    that adds the section, so the pull request must land on `main` as a single commit. Committers can merge it without
+    waiting for a review.
 
 4. **Tag the release**, once the pull request is merged:
 
@@ -61,8 +63,14 @@ choose it with `REMOTE=<name>` if you have several. The git commands of step 1 c
     ```
 
     The command finds the commit of `main` that adds `## [X.Y.Z]` to `CHANGELOG.md`, the one of the pull request,
-    and checks that it is the first versioned section there. It shows the commit, and after your confirmation pushes
-    the signed tag `vX.Y.Z` on it. The pull requests merged after it are not part of the release.
+    and checks that it is the first versioned section there, and that no later commit of `main` changed that
+    section. It shows the commit, and after your confirmation pushes the signed tag `vX.Y.Z` on it. The pull requests
+    merged after it are not part of the release.
+
+    A pull request opened before the release and merged after it can put its entry under `## [X.Y.Z]`: git applies
+    it next to the same lines, which the release moved under the version, without any conflict. `make release-tag`
+    refuses then, and so does the next `make release-pr` if the tag was pushed first. Move the entry under
+    `## [Unreleased]` with a pull request, then run the command again.
 
     In the GitHub web interface instead: **Releases** → **Draft a new release**, create the tag `vX.Y.Z` with the
     commit of the release pull request as target (`main`, if nothing was merged after it), then **Publish release**.
