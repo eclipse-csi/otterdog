@@ -157,7 +157,7 @@ In `otterdog/models/<resource>.py`:
   depends on another one.
 - Changing an existing default changes the next `plan`/`apply` of every organization that uses the template. The
   pull request template counts it as a breaking change, and its migration path goes in the description of the pull
-  request (see the `pr-description` skill).
+  request (see the `pr-description` skill) and in its changelog entry.
 
 ## 5. Tests
 
@@ -218,6 +218,7 @@ In `otterdog/models/<resource>.py`:
 - Remove the setting from `docs/userguide/unsupported.md` if it is listed there. Update the guide in
   `docs/userguide/guides/` that covers the topic; its Jsonnet examples must remain complete organizations.
 - Run `make playground-examples` after changing a reference table or a guide example.
+- Add the entry of the change under `## [Unreleased]` of `CHANGELOG.md` (see "Changelog" in `AGENTS.md`).
 
 ## 7. Checks
 

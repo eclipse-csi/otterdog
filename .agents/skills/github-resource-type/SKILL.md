@@ -61,6 +61,7 @@ needs no stop.
 | `show-default`    | `otterdog/operations/show_default.py`                                                     |
 | Docs              | `docs/reference/organization/variable.md`, its nav entry in `zensical.toml`, then `make playground-examples` |
 | Tests             | `tests/models/test_org_variable.py`, `tests/providers/github/integration/test_org_variables.py` |
+| Changelog         | an entry under `## [Unreleased]` of `CHANGELOG.md` (see "Changelog" in `AGENTS.md`), marked `**Breaking**` with its migration path when existing configurations plan removals |
 
 - Load the full live collection under the right parent, with pagination and detail requests where needed. A
   confirmed empty collection is valid. A failed or incomplete inventory must raise before any patch is computed or

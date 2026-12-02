@@ -19,8 +19,9 @@ rule here conflicts with an explicit request from the user, ask before overridin
   fails without the fix, for the expected reason, in an isolated environment that leaves the shared checkout
   untouched (the `adversarial-review` skill shows how with a temporary worktree). If that check is not practicable,
   say exactly why in the report.
-- **A behaviour change updates its documentation in the same pull request**: reference pages, guides, examples.
-  A mismatch between the code and the documentation is a defect on whichever side drifted.
+- **A behaviour change updates its documentation and the changelog in the same pull request**: reference pages,
+  guides, examples, and its entry in `CHANGELOG.md` (see "Changelog"). A mismatch between the code and the
+  documentation is a defect on whichever side drifted.
 - **Review the branch adversarially before a pull request.** See "Before opening a pull request".
 
 ## Load-bearing rules
@@ -83,7 +84,7 @@ Read `docs/developing_otterdog/architecture.md` before changing the plan/apply p
 - Ask before removing functionality or code that looks intentional.
 - Keep existing configurations working. A changed default or a renamed or removed key changes the next `plan` of
   every organization, so it is a breaking change: describe its migration path in the "Breaking change details" of
-  the pull request (see the `pr-description` skill).
+  the pull request (see the `pr-description` skill) and in its changelog entry.
 - When you respond to feedback or to an analysis, say whether you agree or disagree before describing what you
   changed.
 
@@ -119,8 +120,41 @@ Read `docs/developing_otterdog/architecture.md` before changing the plan/apply p
     - `.github/workflows/*.lock.yml` are compiled from the `.md` file next to them with `gh aw compile`.
     - `otterdog/webapp/home/playground-examples.json` and `playground-reference.json` are regenerated with
       `make playground-examples`.
-- Committers update `CHANGELOG.md` when they prepare a release (`docs/developing_otterdog/release_process.md`).
-  Breaking changes are listed under `## [Unreleased]` with their migration path.
+
+## Changelog
+
+`CHANGELOG.md` follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. Each pull request adds
+its own entry, and no pull request collects the entries at release time: a change visible to users is incomplete
+without its entry. Users are those of the CLI and of the configuration (Jsonnet, default template, schemas), and the
+operators of the webapp and its GitHub App.
+
+- New entries go under `## [Unreleased]`, in `### Security`, `### Added`, `### Changed`, `### Deprecated`,
+  `### Removed` or `### Fixed`, in that order. Read the whole section first and append to an existing subsection; add
+  one only if it is missing.
+- **One line per change**: the conventional prefix of the change (`feat(cli):`, `fix(rest):`), what changed and why
+  it matters to users, then links to the issue and the pull request, e.g.
+  `([#945](https://github.com/eclipse-csi/otterdog/issues/945), [#946](https://github.com/eclipse-csi/otterdog/pull/946))`.
+  Link the details instead of writing them out. The number of the pull request is known once it is open: add the
+  link then.
+- A breaking change starts with `**Breaking**:` instead of the prefix, and gives its migration path on the next lines,
+  indented under the entry: what users must change, and what happens if they do not.
+- **Never describe a change against something that is itself unreleased.** If your change modifies a behaviour
+  introduced by an entry under `[Unreleased]`, edit that entry to describe the final state instead of adding a second
+  one: readers of the release never saw the intermediate version. A new behaviour still gets its own entry, phrased
+  as the end state.
+- Internal changes get no entry: tests, CI, refactorings without a change of behaviour, documentation only, agent
+  instructions, development tooling. Dependency updates get none either, unless users are affected, e.g. a
+  vulnerability fixed in a runtime dependency or a new minimum version of Python.
+- The GitHub release adds, after the notes of the version, the list that GitHub generates of every merged pull
+  request with its author, dependency updates apart (`.github/release.yml`). So an entry names no author, and the
+  title of a pull request is a conventional commit subject that describes the change (`fix(rest): ...`, not the
+  branch name): the list shows it as is.
+- The exception is a `### Security` entry for an advisory: its fix is merged from the private fork of the advisory,
+  without a pull request in that list, so the entry links the advisory and credits the reporter and the authors of
+  the fix (see the entry of GHSA-886p-g538-rcmp in 1.8.0).
+- The release commit renames `## [Unreleased]` to `## [X.Y.Z] - DD/MM/YYYY` and opens a new empty `[Unreleased]`
+  (`docs/developing_otterdog/release_process.md`): do not do that yourself. Do not edit released sections unless the
+  user asks: they are the notes of a published release.
 
 ## Commands
 
