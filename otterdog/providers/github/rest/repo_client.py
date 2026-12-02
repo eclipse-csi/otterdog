@@ -33,10 +33,9 @@ from otterdog.utils import (
 
 _logger = get_logger(__name__)
 
-# how many times the code security configuration of a repository is checked until its attachment completed
-_MAX_CODE_SECURITY_ATTACHMENT_CHECKS = 10
-# the wait between two of these checks
-_CODE_SECURITY_ATTACHMENT_CHECK_WAIT_SECONDS = 1
+# the waits between two checks of the code security configuration of a repository until its attachment completed,
+# 60s in total: GitHub can take more than 10s for an attachment that follows other ones in the same apply
+_CODE_SECURITY_ATTACHMENT_CHECK_WAITS_SECONDS = (1, 2, 3, 4) + (5,) * 10
 
 
 class RepoClient(RestClient):
@@ -362,8 +361,9 @@ class RepoClient(RestClient):
     async def wait_for_code_security_configuration(self, org_id: str, repo_name: str, configuration_id: int) -> None:
         """Waits until the code security configuration with the given id is attached to the repository."""
         url = f"/repos/{org_id}/{repo_name}/code-security-configuration"
+        max_checks = len(_CODE_SECURITY_ATTACHMENT_CHECK_WAITS_SECONDS) + 1
 
-        for attempt in range(1, _MAX_CODE_SECURITY_ATTACHMENT_CHECKS + 1):
+        for attempt in range(1, max_checks + 1):
             status, body = await self.requester.request_raw("GET", url)
             # 204: no configuration is attached yet, as GitHub has not started processing the attachment
             if status == 204:
@@ -380,17 +380,20 @@ class RepoClient(RestClient):
                 if attachment_status == "failed":
                     raise RuntimeError(f"failed to attach code security configuration to repo '{repo_name}'")
 
+            if attempt == max_checks:
+                break
+
             _logger.trace(
                 "waiting for code security configuration of repo '%s/%s' (%s), try %d of %d",
                 org_id,
                 repo_name,
                 attachment_status,
                 attempt,
-                _MAX_CODE_SECURITY_ATTACHMENT_CHECKS,
+                max_checks,
             )
-            await asyncio.sleep(_CODE_SECURITY_ATTACHMENT_CHECK_WAIT_SECONDS)
+            await asyncio.sleep(_CODE_SECURITY_ATTACHMENT_CHECK_WAITS_SECONDS[attempt - 1])
 
-        timeout = _MAX_CODE_SECURITY_ATTACHMENT_CHECKS * _CODE_SECURITY_ATTACHMENT_CHECK_WAIT_SECONDS
+        timeout = sum(_CODE_SECURITY_ATTACHMENT_CHECK_WAITS_SECONDS)
         raise RuntimeError(f"code security configuration not attached to repo '{repo_name}' after {timeout}s")
 
     async def get_webhook_id(self, org_id: str, repo_name: str, url: str) -> str:

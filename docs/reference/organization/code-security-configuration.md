@@ -41,8 +41,9 @@ it and creates a new one, which is not attached to the repositories of the previ
 
 A configuration is attached to a repository with the `code_security_configuration` property of the
 [Repository](repository/index.md), and to new repositories with the `default_for_new_repos` property. The
-configuration is attached before the other settings of the repository are applied, and otterdog waits up to 10
-seconds until GitHub completed the attachment. GitHub rejects an attachment while another enablement event is in
+configuration is attached before the other settings of the repository are applied, and otterdog waits up to 60
+seconds until GitHub completed the attachment, as it can take more than 10 seconds when several repositories are
+attached in one apply. GitHub rejects an attachment while another enablement event is in
 progress, e.g. the attachment of a configuration to another repository: otterdog requests it again for up to 30
 seconds. Otterdog also waits until an updated configuration is applied to its repositories: the patches of
 the repositories that an update is not applied to, as it failed or is still pending after 30 seconds, are skipped and
