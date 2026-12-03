@@ -83,7 +83,7 @@ finding.
    `github-config-property` skill lists them. One forgotten home is the most common bug.
 5. **Does every existing configuration still validate and give the same plan?** A changed default, a renamed key or
    a new required key is a breaking change, whose migration path goes in the description of the pull request (see
-   the `pr-description` skill). The code must run on Python 3.11 to 3.14.
+   the `pr-description` skill) and in its changelog entry. The code must run on Python 3.11 to 3.14.
 6. **What happens when it fails?** Expected failures are reported with context and a non-zero exit code, without a
    traceback. An unexpected status, such as an undocumented 422, fails explicitly, on reads and writes alike, instead
    of becoming `UNSET` or a silent success. Check whether one failing resource or organization stops the others when
@@ -109,7 +109,9 @@ finding.
     exactly why in the report.
     Check also that the tests cover the cases above, not only the expected path, and never access GitHub.
 
-9. **Does the documentation describe the code as it is now?** Examples, reference tables and validation rules.
+9. **Does the documentation describe the code as it is now?** Examples, reference tables and validation rules. A
+   change visible to users has its entry under `## [Unreleased]` of `CHANGELOG.md`, describing the final state, and
+   an internal change has none (see "Changelog" in `AGENTS.md`).
 10. **Does the branch hold only this change?** No unrelated changes, debug leftovers, generated files edited by
     hand, or local files that must never be committed (`otterdog.json`, `.env`, `*.pem`, `values*.yaml`, `orgs/`).
 

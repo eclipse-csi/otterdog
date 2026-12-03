@@ -1,5 +1,10 @@
 # Change Log
 
+The changes that matter to users of otterdog. The [GitHub releases](https://github.com/eclipse-csi/otterdog/releases)
+also list every pull request with its author, dependency updates included.
+
+## [Unreleased]
+
 ## [1.9.0] - 30/11/2026
 
 ### Added

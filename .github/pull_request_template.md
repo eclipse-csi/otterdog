@@ -75,6 +75,7 @@ messages/checks on PRs. Remove otherwise. -->
 
 - [ ] Documentation updated (`docs/`, reference docs for new/changed settings, `make docs` builds)
 - [ ] Default template / examples updated if the config schema changed (`otterdog/resources/defaults/otterdog-defaults.libsonnet`)
+- [ ] `CHANGELOG.md` entry added under `## [Unreleased]` (not needed for internal changes: tests, CI, refactoring, docs only)
 
 ## Notes for reviewers
 

@@ -188,7 +188,8 @@ jobs:
           body_path: RELEASE_NOTES.md
           draft: false
           prerelease: false
-          generate_release_notes: false
+          # appended to the notes from CHANGELOG.md: every pull request with its author, grouped by .github/release.yml
+          generate_release_notes: true
           make_latest: true
           files: dist/*
 

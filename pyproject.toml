@@ -76,6 +76,7 @@ include = [
     "docs-theme",
     "docs_playground.py",
     "docs_site.py",
+    "release.py",
     "examples",
     "otterdog.sh",
     "poetry.lock",

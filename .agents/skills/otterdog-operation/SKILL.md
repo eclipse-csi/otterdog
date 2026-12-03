@@ -136,6 +136,7 @@ given. See `ApplyOperation.handle_finish` in `apply.py` and `check_config_file_o
 - List the command in the output block of `docs/reference/operations/index.md`.
 - A user-facing command with options deserves its own page in `docs/reference/operations/` (see `apply.md`), with a
   nav entry under "CLI Operations" in `zensical.toml`.
+- Add the entry of the change under `## [Unreleased]` of `CHANGELOG.md` (see "Changelog" in `AGENTS.md`).
 
 ## 7. Checks
 

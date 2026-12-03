@@ -127,12 +127,54 @@ update both catalogs, otherwise `tests/test_docs_playground.py` fails:
 make playground-examples
 ```
 
+## Update the changelog
+
+A pull request with a change visible to users adds its entry to
+[`CHANGELOG.md`](https://github.com/eclipse-csi/otterdog/blob/main/CHANGELOG.md), in the same pull request: the
+changes are not collected at release time (see [Release Process](release_process.md)). Users are those of the CLI and
+of the configuration (Jsonnet, default template, schemas), and the operators of the webapp and its GitHub App.
+
+- Add the entry under `## [Unreleased]`, in the subsection that matches the change: `### Security`, `### Added`,
+  `### Changed`, `### Deprecated`, `### Removed` or `### Fixed`, in that order. Append to the subsection if it exists.
+- Keep it to one line: the conventional prefix of the change, what changed for users, and the links to the issue and
+  to the pull request, which you can add once the pull request is open. The details belong to the issue, the pull
+  request and the documentation.
+- A breaking change starts with `**Breaking**:` and gives its migration path on the next lines.
+- If your change modifies a behaviour that is not released yet, update its entry to describe the final behaviour
+  instead of adding a second entry.
+- Internal changes need no entry: tests, CI, refactorings, documentation only, development tooling, and dependency
+  updates that users do not notice.
+- The entry names no author: the GitHub release also lists every merged pull request with its author. The exception
+  is the entry of a security advisory, whose fix is merged without a pull request: it links the advisory and credits
+  the reporter and the authors of the fix.
+
+```markdown
+## [Unreleased]
+
+### Added
+
+ - feat(cli): apply only selected deletions with `--delete-filter` ([#939](https://github.com/eclipse-csi/otterdog/pull/939)).
+
+### Changed
+
+ - **Breaking**: the standard Jsonnet defaults set `sha_pinning_required` to `false` in the workflow settings of organizations and repositories ([#945](https://github.com/eclipse-csi/otterdog/issues/945), [#946](https://github.com/eclipse-csi/otterdog/pull/946)).
+   An organization or a repository that requires SHA pinning in the GitHub web UI needs `sha_pinning_required: true` in its configuration, otherwise `apply` disables it.
+```
+
+A release renames `## [Unreleased]` to the section of its version. If one is made while your pull request is open,
+update your branch from `main` and check that your entry is still under `## [Unreleased]`: git can merge it under the
+released version without any conflict, and the release tooling then refuses the next release until the entry is
+moved. When `CHANGELOG.md` conflicts with an entry of another pull request, keep both entries.
 
 ## Commit and push your changes
 
 Commit your changes, push your branch to GitHub, and create a pull request.
 
 Please follow the pull request template and fill in as much information as possible. Link to any relevant issues and include a description of your changes.
+
+Give the pull request a title in the format of a conventional commit subject that describes the change, e.g.
+`fix(rest): only retry idempotent requests`, rather than the name of the branch: the GitHub release lists the merged
+pull requests by their titles.
 
 When your pull request is ready for review, add a comment with the message "please review" and we'll take a look as soon as we can.
 

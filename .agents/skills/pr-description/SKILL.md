@@ -56,6 +56,10 @@ gh pr diff <number> -R <owner>/<repo>
 
 Keep the headings of the template, in its order. The HTML comments of the template can be removed.
 
+- **Title**: a conventional commit subject that describes the change, e.g. `fix(rest): only retry idempotent
+  requests`, not the name of the branch. The notes of the GitHub release list the merged pull requests by their
+  titles (see "Changelog" in `AGENTS.md`).
+
 - **Description**: what the change does and why, for a reviewer who has not seen the conversation. Start with the
   effect users see (CLI, configuration, webapp, bot), then the internals. Describe the final state of the branch,
   not how you got there.
@@ -70,8 +74,8 @@ Keep the headings of the template, in its order. The HTML comments of the templa
     - a changed command, option, output format or exit code that scripts may rely on;
     - a change that webapp deployments must act on (configuration, database, permissions of the GitHub App).
 - **Breaking change details**: what breaks, who is affected (CLI users, webapp deployments, existing
-  configurations), and the migration path. Remove the section for a change that is not breaking. Committers update
-  `CHANGELOG.md` at release time (`AGENTS.md`): edit it only if the user asks.
+  configurations), and the migration path, which the changelog entry of the change also gives (see "Changelog" in
+  `AGENTS.md`). Remove the section for a change that is not breaking.
 - **Tests**: keep this section in every case.
     - Tick "Unit tests added / updated" and list the test files, or tick "No test added" and say why (documentation
       only, agent instructions).
@@ -92,6 +96,8 @@ Keep the headings of the template, in its order. The HTML comments of the templa
       schema change (a new or changed default). Tick it when the template and examples were updated as the change
       needs, and say which; leave it unticked with "not applicable" when neither the schema nor the defaults
       changed.
+    - "`CHANGELOG.md` entry added": tick it when the diff adds or updates the entry under `## [Unreleased]`; leave it
+      unticked with "not applicable" for an internal change (see "Changelog" in `AGENTS.md`).
 - **Notes for reviewers**: the verdict of `adversarial-review`, the commit it covers and its reason, the open
   hypotheses that matter for the decision, the risky areas, the behaviour that depends on the GitHub plan (Free,
   Team, Enterprise Cloud), what was not tested, and a suggested review order for a large change.

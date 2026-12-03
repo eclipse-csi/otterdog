@@ -13,11 +13,11 @@ CLAUDE.md                              # Claude Code adapter, only imports AGENT
 ```
 
 - [`AGENTS.md`](https://github.com/eclipse-csi/otterdog/blob/main/AGENTS.md) starts with the rules that are never
-  negotiable, then describes the project, its conventions, the commands, how to choose the checks for a change, the
-  adversarial review required before a pull request, the git rules for sessions that share a checkout, and the
-  precautions for commands that read or change real GitHub organizations. It summarises this documentation: when a
-  technical description diverges from it, update `AGENTS.md`; when the documentation contradicts one of its rules
-  (safety, git, contribution), report the gap instead of weakening the rule.
+  negotiable, then describes the project, its conventions, how to write a changelog entry, the commands, how to choose
+  the checks for a change, the adversarial review required before a pull request, the git rules for sessions that
+  share a checkout, and the precautions for commands that read or change real GitHub organizations. It summarises
+  this documentation: when a technical description diverges from it, update `AGENTS.md`; when the documentation
+  contradicts one of its rules (safety, git, contribution), report the gap instead of weakening the rule.
 - A skill is a procedure for one kind of task, written in the open
   [Agent Skills](https://agentskills.io) format: a folder with a `SKILL.md` file that starts with a YAML frontmatter
   holding `name` and `description`. `AGENTS.md` lists the available skills and when to use each one.

@@ -1,0 +1,14 @@
+# Groups the release notes that GitHub generates for the GitHub release (generate_release_notes in
+# workflows/publish.yml). They follow the notes of the version from CHANGELOG.md and list every merged pull request
+# with its author, by its title. Dependabot labels its pull requests with "dependencies".
+changelog:
+  categories:
+    - title: Pull requests
+      labels:
+        - "*"
+      exclude:
+        labels:
+          - dependencies
+    - title: Dependency updates
+      labels:
+        - dependencies
