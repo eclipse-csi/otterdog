@@ -138,6 +138,13 @@ types-python-slugify = ">=8.0"
 zensical = ">=0.1.3" # pre-1.0: the lock pins it, docs-theme/ overrides some of its templates
 pymdown-extensions = "^12.3"
 
+# the SBOM generator of .github/workflows/generate-sbom.yml, declared here so that Dependabot keeps it up to date
+[tool.poetry.group.sbom]
+optional = true
+
+[tool.poetry.group.sbom.dependencies]
+cyclonedx-bom = "^9.0.2"
+
 [tool.poetry-dynamic-versioning]
 enable     = true
 vcs        = "git"
