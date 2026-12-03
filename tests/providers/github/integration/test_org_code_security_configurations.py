@@ -440,10 +440,34 @@ def serve_successive_responses(
     return remaining
 
 
+def serve_attachment_completed_after(github: GitHubProviderTestKit, sleep: AsyncMock, seconds: int) -> None:
+    """
+    Serves the configuration of the repository as not attached yet (204) until the given number of seconds has been
+    waited for since its first check, and as attached afterwards.
+    """
+    original_request_raw = github.provider.rest_api.requester.request_raw
+    first_check: list[int] = []
+
+    async def request_raw(method, url_path, data=None, params=None):
+        if method != "GET" or url_path != REPO_CONFIGURATION_URL:
+            return await original_request_raw(method, url_path, data, params)
+
+        waited = sum(c.args[0] for c in sleep.await_args_list)
+        if not first_check:
+            first_check.append(waited)
+        if waited - first_check[0] < seconds:
+            return 204, ""
+        return 200, json.dumps({"status": "enforced", "configuration": {"id": 7}})
+
+    github.provider.rest_api.requester.request_raw = request_raw  # type: ignore[method-assign]
+
+
 @pytest.fixture
-def no_sleep(monkeypatch: pytest.MonkeyPatch):
-    """Skip the waits for repositories and attachments."""
-    monkeypatch.setattr(repo_client.asyncio, "sleep", AsyncMock())
+def no_sleep(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Skip the waits for repositories and attachments, returns the mock that records them."""
+    sleep = AsyncMock()
+    monkeypatch.setattr(repo_client.asyncio, "sleep", sleep)
+    return sleep
 
 
 async def test_attach_to_repository(github: GitHubProviderTestKit):
@@ -498,15 +522,33 @@ async def test_attach_waits_while_no_configuration_is_attached_yet(github: GitHu
     assert next(statuses, None) is None
 
 
-async def test_attach_fails_if_no_configuration_is_attached_after_10s(github: GitHubProviderTestKit, no_sleep):
+async def test_attach_waits_more_than_10s_for_an_attachment_that_follows_other_ones(
+    github: GitHubProviderTestKit, no_sleep: AsyncMock
+):
+    """
+    GitHub can take more than 10s to process the attachment of a repository that follows the attachment of other
+    repositories in the same apply.
+    """
     expect_ids_of_attachment(github)
     github.http.expect("POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=202, response_json={})
-    statuses = serve_successive_responses(github, "GET", REPO_CONFIGURATION_URL, *([(204, None)] * 10))
+    serve_attachment_completed_after(github, no_sleep, 15)
 
-    with pytest.raises(RuntimeError, match=f"code security configuration not attached to repo '{REPO_NAME}' after 10s"):
+    await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
+
+
+async def test_attach_fails_if_no_configuration_is_attached_after_60s(
+    github: GitHubProviderTestKit, no_sleep: AsyncMock
+):
+    expect_ids_of_attachment(github)
+    github.http.expect("POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=202, response_json={})
+    statuses = serve_successive_responses(github, "GET", REPO_CONFIGURATION_URL, *([(204, None)] * 15))
+
+    with pytest.raises(RuntimeError, match=f"code security configuration not attached to repo '{REPO_NAME}' after 60s"):
         await github.provider.attach_org_code_security_configuration(ORG_ID, "baseline", [REPO_NAME])
 
     assert next(statuses, None) is None
+    # the last check is not followed by a wait
+    assert [call.args[0] for call in no_sleep.await_args_list] == [1, 2, 3, 4] + [5] * 10
 
 
 async def test_attach_is_sent_again_while_another_enablement_event_is_in_progress(
@@ -608,6 +650,40 @@ async def test_add_repo_attaches_configuration_before_applying_settings(github: 
     assert served.index(("GET", f"/repos/{ORG_ID}/{REPO_NAME}/code-security-configuration")) < served.index(
         ("PATCH", f"/repos/{ORG_ID}/{REPO_NAME}")
     )
+
+
+async def test_add_repo_applies_settings_after_an_attachment_of_more_than_10s(
+    github: GitHubProviderTestKit, no_sleep: AsyncMock
+):
+    """The settings of a new repository are applied, even if GitHub takes more than 10s to attach its configuration."""
+    github.http.expect(
+        "POST",
+        f"/orgs/{ORG_ID}/repos",
+        request_json={"name": REPO_NAME, "private": False, "auto_init": False},
+        response_json={"name": REPO_NAME, "private": False},
+    )
+    expect_ids_of_attachment(github)
+    github.http.expect("POST", ATTACH_URL, request_json=ATTACH_REQUEST, response_status=202, response_json={})
+    serve_attachment_completed_after(github, no_sleep, 15)
+    github.http.expect(
+        "PATCH",
+        f"/repos/{ORG_ID}/{REPO_NAME}",
+        request_json={"security_and_analysis": {"secret_scanning": {"status": "enabled"}}},
+        response_json={"name": REPO_NAME},
+    )
+
+    await github.provider.add_repo(
+        ORG_ID,
+        {"name": REPO_NAME, "private": False, "security_and_analysis": {"secret_scanning": {"status": "enabled"}}},  # type: ignore[dict-item]
+        None,
+        [],
+        None,
+        False,
+        False,
+        code_security_configuration="baseline",
+    )
+
+    assert ("PATCH", f"/repos/{ORG_ID}/{REPO_NAME}") in [(r.method, r.url) for r in github.http.served_requests]
 
 
 def serve_repositories_of_configuration(github: GitHubProviderTestKit, *answers: list[dict[str, Any]]) -> None:
