@@ -59,44 +59,61 @@ def read_build_info(data: bytes) -> GoBuildInfo:
     Raises:
         ValueError: if the binary holds no list of modules, several, or not exactly one Go version.
     """
+    modinfo = _modinfo(data)
+    go_version = _go_version(data)
+    main, deps, settings = _parse_modinfo(modinfo)
+    if main.version in (None, _DEVEL):
+        main = Module(main.path, _pseudo_version(settings))
+
+    return GoBuildInfo(go_version, main, deps)
+
+
+def _modinfo(data: bytes) -> str:
     start = data.find(_MODINFO_START)
     end = data.find(_MODINFO_END, start + len(_MODINFO_START)) if start >= 0 else -1
     if start < 0 or end < 0:
         raise ValueError("no Go module information found")
     if data.find(_MODINFO_START, end) >= 0:
         raise ValueError("several Go module information blocks found")
+    return data[start + len(_MODINFO_START) : end].decode()
 
+
+def _go_version(data: bytes) -> str:
     go_versions = {match.decode() for match in _GO_VERSION.findall(data)}
     if len(go_versions) != 1:
         raise ValueError(f"expected one Go version, found {sorted(go_versions) or 'none'}")
+    return go_versions.pop()
 
+
+def _parse_modinfo(modinfo: str) -> tuple[Module, list[Module], dict[str, str]]:
+    """The main module, the dependencies and the build settings of the module information of a binary."""
     main: Module | None = None
     deps: list[Module] = []
     settings: dict[str, str] = {}
-    for line in data[start + len(_MODINFO_START) : end].decode().splitlines():
+    for line in modinfo.splitlines():
         key, _, value = line.partition("\t")
-        fields = value.split("\t")
-        module = Module(fields[0], fields[1] if len(fields) > 1 and fields[1] else None)
-        if key == "mod":
-            main = module
+        if key == "build":
+            setting, _, setting_value = value.partition("=")
+            settings[setting] = setting_value
+        elif key == "mod":
+            main = _module(value)
         elif key == "dep":
-            deps.append(module)
+            deps.append(_module(value))
         elif key == "=>":
             # the replacement of the module of the previous line is what was compiled
             if deps:
-                deps[-1] = module
+                deps[-1] = _module(value)
             elif main is not None:
-                main = module
-        elif key == "build":
-            setting, _, setting_value = value.partition("=")
-            settings[setting] = setting_value
+                main = _module(value)
 
     if main is None:
         raise ValueError("no main module in the Go module information")
-    if main.version in (None, _DEVEL):
-        main = Module(main.path, _pseudo_version(settings))
+    return main, deps, settings
 
-    return GoBuildInfo(go_versions.pop(), main, deps)
+
+def _module(value: str) -> Module:
+    path, _, rest = value.partition("\t")
+    return Module(path, rest.partition("\t")[0] or None)
 
 
 def _pseudo_version(settings: dict[str, str]) -> str | None:

@@ -18,7 +18,8 @@ _ROOT_DIR = Path(__file__).parent.parent
 
 # the script lives next to the other SBOM tools, outside of any package
 _spec = importlib.util.spec_from_file_location("sbom_wheels", _ROOT_DIR / "docker/sbom/sbom_wheels.py")
-assert _spec is not None and _spec.loader is not None
+assert _spec is not None
+assert _spec.loader is not None
 sbom_wheels = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = sbom_wheels
 _spec.loader.exec_module(sbom_wheels)
@@ -244,8 +245,11 @@ def test_add_wheel_sboms_keeps_the_components_nested_under_the_root(tmp_path):
     ids=["other-version", "not-cyclonedx", "anonymous-component"],
 )
 def test_add_wheel_sboms_fails(tmp_path, installed, message):
+    bom = _bom("pkg:pypi/cryptography@50.0.1")
+    site_packages = _site_packages(tmp_path, installed)
+
     with pytest.raises(ValueError, match=re.escape(message)):
-        sbom_wheels.add_wheel_sboms(_bom("pkg:pypi/cryptography@50.0.1"), _site_packages(tmp_path, installed))
+        sbom_wheels.add_wheel_sboms(bom, site_packages)
 
 
 def test_main(tmp_path):
@@ -261,9 +265,10 @@ def test_main(tmp_path):
 def test_main_fails_and_leaves_the_sbom_unchanged(tmp_path):
     sbom = tmp_path / "bom.json"
     sbom.write_text(json.dumps(_bom("pkg:pypi/cryptography@50.0.0")))
+    site_packages = _installed(tmp_path)
 
     with pytest.raises(SystemExit, match=re.escape("cryptography 50.0.1 is installed, the SBOM lists cryptography")):
-        sbom_wheels.main([str(sbom), str(_installed(tmp_path))])
+        sbom_wheels.main([str(sbom), str(site_packages)])
     assert json.loads(sbom.read_text()) == _bom("pkg:pypi/cryptography@50.0.0")
 
 

@@ -19,7 +19,8 @@ _PLAYGROUND_WASM = _ROOT_DIR / "otterdog/webapp/static/assets/third_party/js/lib
 
 # the script lives next to the Dockerfile that runs it, outside of any package
 _spec = importlib.util.spec_from_file_location("sbom_go_wasm", _ROOT_DIR / "docker/sbom/sbom_go_wasm.py")
-assert _spec is not None and _spec.loader is not None
+assert _spec is not None
+assert _spec.loader is not None
 sbom_go_wasm = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = sbom_go_wasm
 _spec.loader.exec_module(sbom_go_wasm)
