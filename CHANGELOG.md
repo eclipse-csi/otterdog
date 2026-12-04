@@ -5,6 +5,10 @@ also list every pull request with its author, dependency updates included.
 
 ## [Unreleased]
 
+### Changed
+
+ - chore(sbom): publish the SBOM of the webapp image as `otterdog-webapp` on [sbom.eclipse.org](https://sbom.eclipse.org), with its front-end, and list in both SBOMs the code compiled into Python wheels, e.g. the OpenSSL of `cryptography`; the image no longer contains pip nor the Playwright driver, which the webapp does not use.
+
 ## [1.9.0] - 30/11/2026
 
 ### Added

@@ -1,5 +1,5 @@
 {
-  "name": "assets",
+  "name": "otterdog-webapp",
   "private": true,
   "version": "0.0.1",
   "type": "module",
@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "devDependencies": {
+    "@cyclonedx/cyclonedx-npm": "^7.0.1",
     "husky": "^9.1.7",
     "sass-embedded": "^1.108.2",
     "vite": "^8.3.8",
