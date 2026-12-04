@@ -1,0 +1,8 @@
+{
+  "name": "otterdog-sbom-tools",
+  "private": true,
+  "description": "The SBOM generator of the front-end, run by docker/Dockerfile, declared here so that Dependabot keeps it up to date",
+  "dependencies": {
+    "@cyclonedx/cyclonedx-npm": "^7.0.1"
+  }
+}
