@@ -54,19 +54,6 @@ updates:
     cooldown:
       default-days: 7
 
-  # cyclonedx-npm, which writes the SBOM of the front-end in docker/Dockerfile
-  - package-ecosystem: "npm"
-    directory: "/docker/sbom"
-    versioning-strategy: "increase"
-    schedule:
-      interval: "weekly"
-    groups:
-      sbom-tools:
-        patterns:
-          - "*"
-    cooldown:
-      default-days: 7
-
   # the base images of the Dockerfile are pinned by tag and digest, keep both up to date
   - package-ecosystem: "docker"
     directory: "/docker"

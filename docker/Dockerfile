@@ -1,10 +1,5 @@
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS builder-node
 
-# cyclonedx-npm, which writes the SBOM of the front-end, kept up to date by Dependabot in docker/sbom
-WORKDIR /sbom-tool
-COPY ./docker/sbom/package.json ./docker/sbom/package-lock.json ./
-RUN npm ci --ignore-scripts
-
 WORKDIR /app/otterdog/webapp/static
 
 # copy only the npm manifests first so `npm ci` layer stays cached
@@ -13,18 +8,21 @@ COPY ./otterdog/webapp/static/package.json ./otterdog/webapp/static/package-lock
 
 RUN npm ci
 
+# the SBOM of the npm packages bundled into the assets, written by cyclonedx-npm, a devDependency, from a second
+# installation without the devDependencies: they are build tools, which the image does not contain, and
+# `npm ls --omit=dev` still lists some of them in the first one, e.g. the sass that sass-embedded installs on musl
+WORKDIR /sbom-input
+COPY ./otterdog/webapp/static/package.json ./otterdog/webapp/static/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts \
+    && mkdir -p /app/sbom \
+    && /app/otterdog/webapp/static/node_modules/.bin/cyclonedx-npm --omit dev --spec-version 1.6 \
+        --output-reproducible --output-file /app/sbom/otterdog-webapp-frontend.cdx.json
+
 # now copy the rest of the source and build
+WORKDIR /app/otterdog/webapp/static
 COPY ./otterdog /app/otterdog
 
 RUN npm run build
-
-# the npm packages bundled into the assets. The devDependencies are build tools, which the image does not contain:
-# they are pruned first, since `npm ls --omit=dev` still lists some of them, e.g. the sass that sass-embedded
-# installs on musl
-RUN npm prune --omit=dev \
-    && mkdir -p /app/sbom \
-    && /sbom-tool/node_modules/.bin/cyclonedx-npm --omit dev --spec-version 1.6 --output-reproducible \
-        --output-file /app/sbom/otterdog-webapp-frontend.cdx.json
 
 # build otterdog using a python environment
 FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS builder-python3
