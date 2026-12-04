@@ -205,6 +205,26 @@ def test_add_wheel_sboms_flattens_nested_components_and_keeps_those_without_pack
     assert dependencies["requirements-L1"] == ["pkg:generic/openssl@3.6.0"]
 
 
+def test_add_wheel_sboms_keeps_the_components_nested_under_the_root(tmp_path):
+    # cargo-cyclonedx nests the targets of a crate under it, and a native library can be nested the same way
+    root = {**_crate("cryptography-rust", "0.50.1"), "components": [{**_OPENSSL, "bom-ref": "ssl"}]}
+    embedded = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "metadata": {"component": root},
+        "dependencies": [{"ref": "cryptography-rust 0.50.1", "dependsOn": ["ssl"]}],
+    }
+    site_packages = _site_packages(tmp_path, {"cryptography-50.0.1": {"sbom.json": embedded}})
+    bom = _bom("pkg:pypi/cryptography@50.0.1")
+
+    sbom_wheels.add_wheel_sboms(bom, site_packages)
+
+    rust_root, openssl = "pkg:cargo/cryptography-rust@0.50.1", "pkg:generic/openssl@3.6.0"
+    assert [component["bom-ref"] for component in bom["components"]] == ["requirements-L1", rust_root, openssl]
+    dependencies = {entry["ref"]: entry.get("dependsOn", []) for entry in bom["dependencies"]}
+    assert dependencies == {"requirements-L1": [rust_root], rust_root: [openssl], openssl: []}
+
+
 @pytest.mark.parametrize(
     ("installed", "message"),
     [

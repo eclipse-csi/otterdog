@@ -70,10 +70,11 @@ def add_embedded_sbom(bom: dict[str, Any], parent_ref: str, embedded: dict[str, 
         raise ValueError("not a CycloneDX JSON SBOM")
 
     root = embedded.get("metadata", {}).get("component")
-    components = _flatten(embedded.get("components", []))
+    # the components nested under the root, e.g. the targets of a crate, or under another component are added flat
+    components = _flatten([root] if root else []) + _flatten(embedded.get("components", []))
     refs: dict[str, str] = {}
     added: list[str] = []
-    for component in [root, *components] if root else components:
+    for component in components:
         ref = _add_component(bom, component, location)
         if "bom-ref" in component:
             refs[component["bom-ref"]] = ref
