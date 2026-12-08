@@ -87,6 +87,15 @@ choose it with `REMOTE=<name>` if you have several. The git commands of step 1 c
 
 5. **Check the publication**: the tag starts the `Publish` workflow (`.github/workflows/publish.yml`), which builds
    the package and its SLSA provenance, publishes it to PyPI, pushes the container image `ghcr.io/eclipse-csi/otterdog`
-   tagged with the version, and creates or updates the GitHub release with the notes of the version and the
-   generated list of pull requests. Check that the workflow succeeded and that the GitHub release shows the notes of
-   the new version.
+   tagged with the version and uploads its SBOM (`generate-sbom-webapp.yml`), and creates or updates the GitHub
+   release with the notes of the version and the generated list of pull requests. Check that the workflow succeeded
+   and that the GitHub release shows the notes of the new version.
+
+    The tag also starts `generate-sbom.yml`, which uploads the SBOM of the package: its Python dependencies. The SBOMs
+    are uploaded to [sbom.eclipse.org](https://sbom.eclipse.org) as two products: `otterdog`, the package, and
+    `otterdog-webapp`, the container image. The SBOM of the image also lists the front-end that the image embeds in
+    `/app/sbom`: its npm dependencies and the Go modules compiled into the WebAssembly of the Playground. Both SBOMs
+    list the code compiled into the wheels of the Python dependencies, from the SBOMs that these wheels embed, e.g. the
+    OpenSSL of `cryptography`. Each push to `main` also uploads them, as a `.dev` version. To upload them again, run
+    `generate-sbom.yml` manually with the tag of the release (`vX.Y.Z`), and `generate-sbom-webapp.yml` with the tag
+    of the image (`X.Y.Z`).

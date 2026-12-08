@@ -83,6 +83,11 @@ organizations found in the `otterdog.json` file.
 ## Otterdog WebApp
 
 Otterdog WebApp is available as a container image, with releases published to the [GitHub Container Registry (GHCR)](https://github.com/eclipse-csi/otterdog/pkgs/container/otterdog).
+The SBOM of each published image is available on [sbom.eclipse.org](https://sbom.eclipse.org) as the product
+`otterdog-webapp`, including the code compiled into the wheels of its Python packages, e.g. the OpenSSL of
+`cryptography`. The image also contains the SBOM of the front-end of the webapp, in
+`/app/sbom/otterdog-webapp-frontend.cdx.json`: the npm packages bundled into its assets, and the Go modules compiled
+into the WebAssembly of the Playground, which scanners do not find in the files themselves.
 
 For Kubernetes environments, we also provide Helm charts to simplify deployment and configuration.
 

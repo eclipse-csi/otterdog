@@ -69,6 +69,8 @@ jobs:
     needs: ['prepare']
     permissions:
       packages: write
+    outputs:
+      image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,6 +98,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.prepare.outputs.release-version }}
 
       - name: "Build and push Docker image"
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -105,6 +108,16 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  sbom-webapp:
+    needs: ['prepare', 'build-and-push-image']
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/generate-sbom-webapp.yml
+    with:
+      image: ${{ needs.build-and-push-image.outputs.image }}
+      version: ${{ needs.prepare.outputs.release-version }}
 
   build-dist:
     runs-on: ubuntu-22.04

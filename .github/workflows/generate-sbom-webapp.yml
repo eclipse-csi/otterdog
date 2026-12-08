@@ -1,0 +1,91 @@
+name: Generate and ingest the webapp SBOM into sbom.eclipse.org
+
+# The SBOM of the webapp is the SBOM of its container image: the packages of the operating system, Python and the
+# Python packages, the SBOM of the front-end that docker/Dockerfile embeds into the image, with the npm packages
+# bundled into the assets and the Go modules compiled into the WebAssembly of the playground, and the SBOMs that the
+# wheels of the Python packages embed.
+
+on:
+  # Called by publish.yml once the image is pushed: a push with the GITHUB_TOKEN triggers no registry_package workflow.
+  workflow_call:
+    inputs:
+      image:
+        description: 'Image to scan, pinned by digest'
+        required: true
+        type: string
+      version:
+        description: 'Tag of the image, e.g. 1.9.0 or 1.10.0-SNAPSHOT'
+        required: true
+        type: string
+  # Generates the SBOM of an image that is already published.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Tag of the published image, e.g. 1.9.0 or 1.10.0-SNAPSHOT'
+        required: true
+
+env:
+  # upload permission is granted per product name: a new name must be registered first,
+  # see https://github.com/eclipse-csi/workflows#upload-sbom
+  PRODUCT_NAME: 'otterdog-webapp'
+
+permissions:
+  contents: read
+
+jobs:
+  sbom-webapp:
+    if: github.repository == 'eclipse-csi/otterdog'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: "Get image and product version"
+        id: target
+        shell: bash
+        env:
+          IMAGE: ${{ inputs.image }}
+          IMAGE_NAME: ghcr.io/${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-SNAPSHOT)?$ ]]; then
+            echo "::error::version must be the tag of a published image, e.g. 1.9.0 or 1.10.0-SNAPSHOT, got: ${VERSION}"
+            exit 1
+          fi
+          echo "IMAGE=${IMAGE:-${IMAGE_NAME}:${VERSION}}" >> "$GITHUB_OUTPUT"
+          # the product version of generate-sbom.yml: every build of main is the .dev of the next release
+          echo "PRODUCT_VERSION=${VERSION/%-SNAPSHOT/.dev}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            docker/sbom/syft.yaml
+            docker/sbom/sbom_wheels.py
+          sparse-checkout-cone-mode: false
+      - name: Generate sbom
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.target.outputs.IMAGE }}
+          config: docker/sbom/syft.yaml
+          format: cyclonedx-json@1.6
+          output-file: otterdog-webapp-bom.json
+          upload-artifact: false
+          upload-release-assets: false
+      # the code compiled into the wheels, e.g. the OpenSSL of cryptography: syft does not read the SBOMs they embed
+      # (PEP 770). Their .dist-info directories are copied out of the image, without running it.
+      - name: Add the SBOMs of the wheels
+        shell: bash
+        env:
+          IMAGE: ${{ steps.target.outputs.IMAGE }}
+        run: |
+          venv_lib="$RUNNER_TEMP/image-venv"
+          mkdir -p "$venv_lib"
+          container=$(docker create "$IMAGE")
+          docker cp "$container:/app/.venv/lib" - | tar -x -C "$venv_lib" --wildcards '*.dist-info/*'
+          docker rm "$container" > /dev/null
+          python3 docker/sbom/sbom_wheels.py otterdog-webapp-bom.json "$venv_lib"/lib/python*/site-packages
+      - name: Upload sbom
+        uses: eclipse-csi/workflows/upload-sbom@d2d3dbbc0a1907f41892c1698b3c6353235c87cb # main
+        with:
+          sbom-file: otterdog-webapp-bom.json
+          product-name: ${{ env.PRODUCT_NAME }}
+          product-version: ${{ steps.target.outputs.PRODUCT_VERSION }}

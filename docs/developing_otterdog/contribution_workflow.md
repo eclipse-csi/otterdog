@@ -76,6 +76,10 @@ poetry run pytest tests/webapp/playground
 
 The scripts of the Playground also have unit tests, run with `npm test` in `otterdog/webapp/static`.
 
+In `otterdog/webapp/static/package.json`, a package that the assets bundle or copy goes into `dependencies`, and a
+build tool into `devDependencies`: the SBOM of the container image lists only the `dependencies` (see
+`docker/Dockerfile`).
+
 ## Write docs
 
 Otterdog docs are built with [Zensical](https://zensical.org/), check out its docs
