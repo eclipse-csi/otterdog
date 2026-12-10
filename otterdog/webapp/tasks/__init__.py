@@ -75,8 +75,12 @@ class Task(ABC, Generic[T]):
                 task_result = result
         except Exception as ex:
             self.logger.exception(f"failed to execute task '{self!r}'", exc_info=ex)
-            await self._post_execute(ex)
             task_result = ex
+            try:
+                await self._post_execute(ex)
+            except Exception as post_ex:
+                # e.g. reporting a failure caused by an unavailable service, the task is recorded with its own error
+                self.logger.exception(f"failed to report the failure of task '{self!r}'", exc_info=post_ex)
         finally:
             if task_model is not None:
                 self._update_task_model(task_model)
