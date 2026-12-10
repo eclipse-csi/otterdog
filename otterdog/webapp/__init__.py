@@ -22,6 +22,9 @@ from quart import Quart
 from quart.json.provider import DefaultJSONProvider
 from quart_auth import QuartAuth
 from quart_redis import RedisHandler  # type: ignore
+from redis import exceptions as redis_exceptions
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialBackoff
 
 from otterdog.cache import set_github_cache
 
@@ -33,6 +36,16 @@ if TYPE_CHECKING:
     from .config import AppConfig
 
 _BLUEPRINT_MODULES: list[str] = ["home", "api", "internal", "auth"]
+
+# Redis answers within milliseconds: without timeouts, a command sent to a node that went down waits until
+# TCP gives up, which takes minutes, e.g. while holding the lock that serializes the creation of tokens
+_REDIS_CONNECT_TIMEOUT_IN_SECONDS = 2.0
+_REDIS_COMMAND_TIMEOUT_IN_SECONDS = 5.0
+
+# waits 0.5s, 1s then 2s before retrying a command: covers a dropped connection, not an outage of Redis
+_REDIS_RETRIES = 3
+_REDIS_RETRY_BACKOFF_BASE_IN_SECONDS = 0.25
+_REDIS_RETRY_BACKOFF_CAP_IN_SECONDS = 2.0
 
 mongo = Mongo()
 redis_handler = RedisHandler()
@@ -49,9 +62,34 @@ class OtterdogQuart(Quart):
         return super().ensure_async(func)
 
 
+def redis_connection_options() -> dict[str, Any]:
+    """
+    Options of the connection to Redis, shared by all its uses in the webapp.
+
+    A command whose connection drops while it runs is retried on a new connection, and gives up after
+    about 25s at worst, on a node that still accepts connections but does not answer them: a new connection
+    waits for the answer to its handshake as long as a command does.
+
+    Getting a connection from the pool is not retried: the pool connects while holding its lock, the commands
+    would queue behind each other's retries while Redis cannot be reached, instead of failing after a single
+    attempt.
+    """
+    return {
+        "socket_connect_timeout": _REDIS_CONNECT_TIMEOUT_IN_SECONDS,
+        "socket_timeout": _REDIS_COMMAND_TIMEOUT_IN_SECONDS,
+        "retry": Retry(
+            ExponentialBackoff(cap=_REDIS_RETRY_BACKOFF_CAP_IN_SECONDS, base=_REDIS_RETRY_BACKOFF_BASE_IN_SECONDS),
+            _REDIS_RETRIES,
+        ),
+        # without them, the client raises the first error of a command whatever the retry, adding OSError
+        # would retry connecting to a host that cannot be reached, within the lock of the pool
+        "retry_on_error": [redis_exceptions.ConnectionError, redis_exceptions.TimeoutError],
+    }
+
+
 def register_extensions(app):
     mongo.init_app(app)
-    redis_handler.init_app(app)
+    redis_handler.init_app(app, **redis_connection_options())
 
     if app.config["GITHUB_CLIENT_ID"] is not None:
         from otterdog.webapp.auth import User
