@@ -885,7 +885,12 @@ async def refresh_organization_digests() -> None:
         return
 
     async def renew_lease(processed: int, total: int, fetched: int) -> None:
-        await lease.renew()
+        try:
+            await lease.renew()
+        except Exception as ex:
+            # the lease expires if it can not be renewed anymore, the refresh goes on: raising would end it while
+            # organizations are still being collected, whose next renewal would claim the released lease again
+            logger.warning("could not renew the lease '%s': %r", lease.key, ex)
 
     try:
         bot_login = await get_app_bot_login()

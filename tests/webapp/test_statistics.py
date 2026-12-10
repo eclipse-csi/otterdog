@@ -681,3 +681,66 @@ async def test_a_refresh_of_the_digests_is_skipped_while_another_one_runs(fake_l
         await first
 
     assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
+
+
+async def test_a_refresh_whose_lease_could_not_be_renewed_releases_it_once_completed(fake_leases, monkeypatch):
+    """
+    A renewal failing, e.g. while MongoDB fails over, must not end the refresh before the organizations still being
+    collected: their next renewal would claim the released lease again, blocking the next refreshes until it expires.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from pymongo.errors import AutoReconnect
+
+    from otterdog.webapp import statistics
+    from otterdog.webapp.lease import Lease
+
+    class _Installation:
+        def __init__(self, github_id):
+            self.github_id = github_id
+
+    renewal_failed = asyncio.Event()
+    slow_collected = asyncio.Event()
+    all_renewed = asyncio.Event()
+    renewals = 0
+    renew = Lease.renew
+
+    async def flaky_renew(self):
+        nonlocal renewals
+        renewals += 1
+        number = renewals
+        try:
+            # the first renewal comes before collecting, the second one once the fast organization is collected
+            if number == 2:
+                renewal_failed.set()
+                raise AutoReconnect("connection reset by peer")
+            return await renew(self)
+        finally:
+            if number == 3:
+                all_renewed.set()
+
+    async def collect(installation, bot_login):
+        if installation.github_id == "slow":
+            await slow_collected.wait()
+        return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
+
+    installations = [_Installation("fast"), _Installation("slow")]
+    monkeypatch.setattr(Lease, "renew", flaky_renew)
+    monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
+    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=installations))
+    monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
+    monkeypatch.setattr(statistics, "_store_digest", AsyncMock())
+
+    async with asyncio.timeout(5):
+        refresh = asyncio.create_task(statistics.refresh_organization_digests())
+        await renewal_failed.wait()
+        # gives a refresh that would end on the failure the time to release its lease
+        await asyncio.wait([refresh], timeout=0.1)
+
+        slow_collected.set()
+        await all_renewed.wait()
+        (outcome,) = await asyncio.gather(refresh, return_exceptions=True)
+
+    assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
+    assert outcome is None
