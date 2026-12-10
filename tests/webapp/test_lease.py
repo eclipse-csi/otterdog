@@ -131,6 +131,32 @@ async def test_a_lease_claimed_again_while_the_block_completes_is_released(fake_
     assert "key" not in fake_leases.documents
 
 
+async def test_a_lease_claimed_again_while_a_cancelled_block_completes_is_released(fake_leases):
+    """The holder is cancelled, e.g. as the webapp shuts down, while waiting for its renewal to claim the lease again."""
+    lease = Lease("key", 0.3)
+    await lease.acquire()
+    fake_leases.upsert_delay = 0.2
+    completed = asyncio.Event()
+
+    async def hold() -> None:
+        async with lease.held():
+            del fake_leases.documents["key"]
+            # the renewal starts claiming the lease again at 0.1s, and completes at 0.3s
+            await asyncio.sleep(0.15)
+            completed.set()
+
+    holder = asyncio.create_task(hold())
+    await completed.wait()
+    holder.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+
+    # leaves the time to complete to a claim that the cancellation did not wait for
+    await asyncio.sleep(0.3)
+    assert "key" not in fake_leases.documents
+
+
 async def test_a_held_lease_is_released_when_the_block_fails(fake_leases):
     lease = Lease("key", 300)
     await lease.acquire()

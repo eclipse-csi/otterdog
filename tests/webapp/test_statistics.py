@@ -744,3 +744,50 @@ async def test_a_refresh_whose_lease_could_not_be_renewed_releases_it_once_compl
 
     assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
     assert outcome is None
+
+
+async def test_a_cancelled_refresh_releases_its_lease_after_the_renewal_in_progress(fake_leases, monkeypatch):
+    """
+    The refresh is cancelled, e.g. as the webapp shuts down, while a renewal claims again the lease that MongoDB
+    removed once expired: that renewal completes anyway, and must not do so after the release.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from otterdog.webapp import statistics
+
+    class _Installation:
+        def __init__(self, github_id):
+            self.github_id = github_id
+
+    claiming = asyncio.Event()
+    update_one = fake_leases.update_one
+
+    async def tracked_update_one(query, update, upsert=False):
+        if upsert and fake_leases.upsert_delay > 0:
+            claiming.set()
+        return await update_one(query, update, upsert)
+
+    async def collect(installation, bot_login):
+        del fake_leases.documents[statistics._REFRESH_LOCK_KEY]
+        fake_leases.upsert_delay = 0.2
+        return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
+
+    monkeypatch.setattr(fake_leases, "update_one", tracked_update_one)
+    monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
+    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=[_Installation("org")]))
+    monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
+    monkeypatch.setattr(statistics, "_store_digest", AsyncMock())
+
+    async with asyncio.timeout(5):
+        refresh = asyncio.create_task(statistics.refresh_organization_digests())
+        await claiming.wait()
+        refresh.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+
+        # leaves the time to complete to a claim that the cancellation did not wait for
+        await asyncio.sleep(0.3)
+
+    assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
