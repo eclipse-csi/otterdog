@@ -24,13 +24,13 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from quart import current_app
 from quart_redis import get_redis  # type: ignore
 
 from otterdog.providers.github.exception import RateLimitExceededException
 from otterdog.utils import unwrap
+from otterdog.webapp.lease import Lease
 from otterdog.webapp.utils import current_utc_time, get_graphql_api_for_installation
 
 if TYPE_CHECKING:
@@ -91,11 +91,6 @@ _FAST_PATH_POLL_IN_SECONDS = 0.05
 # worker disappearing mid-refresh, and renewed as long as the refresh makes progress
 _REFRESH_LOCK_KEY = "pull-request-activity-refresh"
 _REFRESH_LOCK_TTL = 300
-
-# the lease may expire under a refresh that stalled, so ownership is checked before renewing or
-# releasing it, otherwise a refresh could drop the lock of the one that replaced it
-_RENEW_IF_OWNED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end"
-_RELEASE_IF_OWNED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end"
 
 _APP_BOT_LOGIN: str | None = None
 _APP_BOT_LOGIN_LOCK = asyncio.Lock()
@@ -880,20 +875,17 @@ async def refresh_organization_digests() -> None:
     Meant to be triggered out of band, e.g. by /internal/init, so that opening the statistics
     page never has to wait for hundreds of organizations to be queried.
 
-    A redis claim keeps a second refresh from starting while one is running, as they would query
+    A lease keeps a second refresh from starting while one is running, as they would query
     the very same organizations and spend the rate limit twice.
     """
 
-    redis = get_redis()
-    token = uuid4().hex
-
-    claimed = await redis.set(_REFRESH_LOCK_KEY, token, nx=True, ex=_REFRESH_LOCK_TTL)
-    if not claimed:
+    lease = Lease(_REFRESH_LOCK_KEY, _REFRESH_LOCK_TTL)
+    if not await lease.acquire():
         logger.info("a refresh of the pull request digests is already running, skipping this one")
         return
 
     async def renew_lease(processed: int, total: int, fetched: int) -> None:
-        await redis.eval(_RENEW_IF_OWNED, 1, _REFRESH_LOCK_KEY, token, _REFRESH_LOCK_TTL)
+        await lease.renew()
 
     try:
         bot_login = await get_app_bot_login()
@@ -921,7 +913,7 @@ async def refresh_organization_digests() -> None:
                 ", ".join(failed[:20]) + (", ..." if len(failed) > 20 else ""),
             )
     finally:
-        await redis.eval(_RELEASE_IF_OWNED, 1, _REFRESH_LOCK_KEY, token)
+        await lease.release()
 
 
 def statistics_to_json(statistics: PullRequestStatistics, interval: str, time_range: str) -> dict[str, Any]:

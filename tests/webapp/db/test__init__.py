@@ -89,3 +89,17 @@ async def test_ping_fails_when_the_server_is_unreachable():
 
     with pytest.raises(ServerSelectionTimeoutError):
         await mongo.ping()
+
+
+async def test_the_collection_of_the_leases_is_configured():
+    from unittest.mock import AsyncMock
+
+    from webapp.db import init_mongo_database
+
+    mongo = MagicMock()
+    mongo.odm.configure_database = AsyncMock()
+
+    await init_mongo_database(mongo)
+
+    (models,) = mongo.odm.configure_database.await_args.args
+    assert "LeaseModel" in [model.__name__ for model in models]
