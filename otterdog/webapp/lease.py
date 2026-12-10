@@ -12,7 +12,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from logging import getLogger
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 from uuid import uuid4
 
 from pymongo.errors import DuplicateKeyError
@@ -22,16 +22,34 @@ from otterdog.webapp.db.models import LeaseModel
 from otterdog.webapp.utils import current_utc_time
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Coroutine
     from datetime import datetime
+    from typing import Any
 
     from motor.motor_asyncio import AsyncIOMotorCollection
 
 logger = getLogger(__name__)
 
+T = TypeVar("T")
+
 
 def _leases() -> AsyncIOMotorCollection:
     return mongo.odm.get_collection(LeaseModel)
+
+
+async def _completed(operation: Coroutine[Any, Any, T]) -> T:
+    """
+    Awaits an operation until it completes, even if cancelled meanwhile, then lets the cancellation propagate.
+
+    Motor runs each operation in a thread, which a cancellation does not stop: the operation would otherwise go
+    on unnoticed, and could complete after the ones that the cancellation leads to, e.g. a release.
+    """
+    task = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait([task])
+        raise
 
 
 class Lease:
@@ -78,7 +96,13 @@ class Lease:
 
         A lease that expired is claimed again, unless another worker took it over meanwhile: it is then
         lost for good, while the work it protects goes on.
+
+        A renewal that is cancelled completes all the same before the cancellation propagates, so that it can
+        not claim the lease again after the release that follows.
         """
+        return await _completed(self._renew())
+
+    async def _renew(self) -> bool:
         if self._lost:
             return False
 
@@ -109,11 +133,13 @@ class Lease:
         try:
             yield
         finally:
-            # waits for a renewal in progress rather than cancelling it: motor runs each operation in a thread,
-            # which a cancellation does not stop, a renewal claiming the lease again could then outlive its release
+            # waits for a renewal in progress, which could otherwise claim the lease again after its release, and
+            # releases the lease even if cancelled meanwhile, e.g. as the webapp shuts down
             done.set()
-            await renewal
-            await self.release()
+            try:
+                await renewal
+            finally:
+                await self.release()
 
     def _expiry(self, now: datetime) -> datetime:
         return now + timedelta(seconds=self.ttl)
