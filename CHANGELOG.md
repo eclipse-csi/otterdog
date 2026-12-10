@@ -5,6 +5,10 @@ also list every pull request with its author, dependency updates included.
 
 ## [Unreleased]
 
+### Fixed
+
+ - fix(webapp): retry a command sent to Redis when its connection drops while it runs, and give up after a few seconds on a node that does not answer, so that a dropped connection no longer fails tasks such as the validation of a pull request, and a node that went down no longer blocks them for minutes.
+
 ## [1.9.0] - 30/11/2026
 
 ### Added
