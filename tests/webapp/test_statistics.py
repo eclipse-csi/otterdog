@@ -791,3 +791,65 @@ async def test_a_cancelled_refresh_releases_its_lease_after_the_renewal_in_progr
         await asyncio.sleep(0.3)
 
     assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
+
+
+class _RedisLosingTheReplyOfAClaim:
+    """
+    Applies a claim, a SET NX, but loses its reply: the client sends it again, and returns the nil of that retry,
+    which finds the key already set.
+    """
+
+    def __init__(self, values: dict[str, str] | None = None) -> None:
+        self.values = dict(values or {})
+
+    async def get(self, key):
+        return self.values.get(key)
+
+    async def set(self, key, value, nx=False, ex=None):
+        if not nx or key not in self.values:
+            self.values[key] = value
+
+    async def delete(self, key):
+        self.values.pop(key, None)
+
+
+async def test_a_job_whose_claim_was_sent_again_after_its_reply_was_lost_is_started(monkeypatch):
+    """Rather than reported as running, by nobody, until its key expires."""
+    import json
+    from unittest.mock import Mock
+
+    from otterdog.webapp import statistics
+
+    redis = _RedisLosingTheReplyOfAClaim()
+
+    def start(job, key, *args):
+        redis.values[key] = json.dumps({"status": "done", "result": {}})
+
+    app = Mock(add_background_task=Mock(side_effect=start))
+    monkeypatch.setattr(statistics, "get_redis", lambda: redis)
+    monkeypatch.setattr(statistics, "current_app", app)
+
+    state = await statistics.get_pull_request_activity_job("month", "all", None, None)
+
+    app.add_background_task.assert_called_once()
+    assert state == {"status": "done", "result": {}}
+
+
+async def test_a_job_claimed_by_another_worker_is_not_started_again(monkeypatch):
+    import json
+    from unittest.mock import Mock
+
+    from otterdog.webapp import statistics
+
+    key = statistics._job_key("month", "all", None)
+    running = {"status": "running", "processed": 0, "total": 0, "fetched": 0}
+    redis = _RedisLosingTheReplyOfAClaim({key: json.dumps({**running, "claim": "of another worker"})})
+
+    app = Mock()
+    monkeypatch.setattr(statistics, "get_redis", lambda: redis)
+    monkeypatch.setattr(statistics, "current_app", app)
+
+    state = await statistics.get_pull_request_activity_job("month", "all", None, None)
+
+    app.add_background_task.assert_not_called()
+    assert state == running

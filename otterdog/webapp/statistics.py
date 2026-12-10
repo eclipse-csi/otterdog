@@ -24,6 +24,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from quart import current_app
 from quart_redis import get_redis  # type: ignore
@@ -1026,8 +1027,17 @@ async def get_pull_request_activity_job(
     key = _job_key(interval, time_range, org_id)
     initial_state = {"status": "running", "processed": 0, "total": 0, "fetched": 0}
 
-    # claiming the key atomically makes sure that only one worker starts the collection
-    claimed = await redis.set(key, json.dumps(initial_state), nx=True, ex=_JOB_TTL_IN_SECONDS)
+    # claiming the key atomically makes sure that only one worker starts the collection, its token tells a claim
+    # that the client sent again after losing its reply, which then finds the key already set, from another one
+    token = uuid4().hex
+    claimed = await redis.set(key, json.dumps({**initial_state, "claim": token}), nx=True, ex=_JOB_TTL_IN_SECONDS)
+
+    state = None
+    if not claimed:
+        value = await redis.get(key)
+        state = json.loads(value) if value is not None else None
+        claimed = state is not None and state.pop("claim", None) == token
+
     if claimed:
         logger.info("collecting pull request statistics for key '%s'", key)
         current_app.add_background_task(_run_pull_request_activity_job, key, interval, time_range, since, org_id)
@@ -1042,12 +1052,9 @@ async def get_pull_request_activity_job(
 
         return finished_state if finished_state is not None else initial_state
 
-    state = await redis.get(key)
     if state is None:
         # the job expired between the two calls, let the client ask again
         return initial_state
-
-    state = json.loads(state)
 
     # a terminal state is only of interest once, dropping it lets a later request start over
     if state.get("status") in ("done", "failed"):
