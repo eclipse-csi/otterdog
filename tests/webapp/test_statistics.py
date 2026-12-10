@@ -644,3 +644,40 @@ def test_the_wait_of_a_still_open_request_grows_with_time(fixed_now):
     # frozen now is 2026-03-11 12:00, so the request has been waiting for a day
     assert by_label["All requests"].median_hours == 24.0
     assert by_label["Merged only"].count == 0
+
+
+async def test_a_refresh_of_the_digests_is_skipped_while_another_one_runs(fake_leases, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from otterdog.webapp import statistics
+
+    refreshing = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def collect(installations, bot_login, progress, **kwargs):
+        await progress(1, 1, 1)
+        refreshing.set()
+        await finish.wait()
+        return {}, [], False
+
+    collect_digests = AsyncMock(side_effect=collect)
+    monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
+    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=[]))
+    monkeypatch.setattr(statistics, "collect_organization_digests", collect_digests)
+
+    async with asyncio.timeout(5):
+        first = asyncio.create_task(statistics.refresh_organization_digests())
+        await refreshing.wait()
+
+        # e.g. started by another worker
+        await statistics.refresh_organization_digests()
+
+        collect_digests.assert_awaited_once()
+        # renewed as the first refresh makes progress
+        assert fake_leases.renewals == 1
+
+        finish.set()
+        await first
+
+    assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents

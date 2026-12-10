@@ -9,6 +9,7 @@ also list every pull request with its author, dependency updates included.
 
  - fix(webapp): retry a command sent to Redis when its connection drops while it runs, and give up after a few seconds on a node that does not answer, so that a dropped connection no longer fails tasks such as the validation of a pull request, and a node that went down no longer blocks them for minutes.
  - fix(webapp): record a task as failed with its own error when reporting the failure fails as well, e.g. a validation, a sync check or an apply requested by a comment that fails before retrieving the pull request, instead of as finished.
+ - fix(webapp): keep the leases that let a single worker run `/internal/init`, `/internal/check`, the refresh of the pull request statistics or an update of the auto-merge status in MongoDB instead of Redis, so that a restart of Redis no longer lets a second worker start the same work, and a worker whose lease has been taken over stops renewing it.
 
 ## [1.9.0] - 30/11/2026
 

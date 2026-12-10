@@ -16,7 +16,7 @@ import pytest
 from otterdog.webapp.internal import routes
 
 
-async def test_init_forces_the_refresh_of_every_installation(app, fake_redis, monkeypatch):
+async def test_init_forces_the_refresh_of_every_installation(app, fake_leases, monkeypatch):
     """
     Exercised through a request context rather than a test client.
 
@@ -78,7 +78,7 @@ async def _until(condition) -> None:
             await asyncio.sleep(0.005)
 
 
-async def test_init_is_rejected_while_another_one_runs(app, fake_redis, init_scheduling_a_task):
+async def test_init_is_rejected_while_another_one_runs(app, fake_leases, init_scheduling_a_task):
     async with app.test_request_context("/internal/init"):
         _, status = await routes.init()
         assert status == 200
@@ -91,35 +91,35 @@ async def test_init_is_rejected_while_another_one_runs(app, fake_redis, init_sch
     routes.refresh_otterdog_config.assert_awaited_once()
 
 
-async def test_the_init_lease_is_held_until_the_tasks_it_scheduled_completed(app, fake_redis, init_scheduling_a_task):
+async def test_the_init_lease_is_held_until_the_tasks_it_scheduled_completed(app, fake_leases, init_scheduling_a_task):
     """The response is sent once the tasks are scheduled, calling again meanwhile would schedule them once more."""
     async with app.test_request_context("/internal/init"):
         _, status = await routes.init()
 
         assert status == 200
         await asyncio.sleep(0.05)
-        assert routes._INIT_LEASE_KEY in fake_redis.values
+        assert routes._INIT_LEASE_KEY in fake_leases.documents
 
         init_scheduling_a_task.completed.set()
-        await _until(lambda: routes._INIT_LEASE_KEY not in fake_redis.values)
+        await _until(lambda: routes._INIT_LEASE_KEY not in fake_leases.documents)
 
         # another initialization can then start
         _, status = await routes.init()
         assert status == 200
 
 
-async def test_the_init_lease_is_released_when_the_init_fails(app, fake_redis, init_scheduling_a_task, monkeypatch):
+async def test_the_init_lease_is_released_when_the_init_fails(app, fake_leases, init_scheduling_a_task, monkeypatch):
     monkeypatch.setattr(routes, "refresh_otterdog_config", mock.AsyncMock(side_effect=RuntimeError("boom")))
 
     async with app.test_request_context("/internal/init"):
         with pytest.raises(RuntimeError):
             await routes.init()
 
-        await _until(lambda: routes._INIT_LEASE_KEY not in fake_redis.values)
+        await _until(lambda: routes._INIT_LEASE_KEY not in fake_leases.documents)
 
 
 async def test_the_init_lease_is_released_after_the_maximum_duration(
-    app, fake_redis, init_scheduling_a_task, monkeypatch
+    app, fake_leases, init_scheduling_a_task, monkeypatch
 ):
     """A task that never completes must not keep any initialization from running anymore."""
     monkeypatch.setattr(routes, "INIT_MAX_DURATION_IN_SECONDS", 0.05)
@@ -127,12 +127,12 @@ async def test_the_init_lease_is_released_after_the_maximum_duration(
     async with app.test_request_context("/internal/init"):
         await routes.init()
 
-        await _until(lambda: routes._INIT_LEASE_KEY not in fake_redis.values)
+        await _until(lambda: routes._INIT_LEASE_KEY not in fake_leases.documents)
 
     assert not init_scheduling_a_task.completed.is_set()
 
 
-async def test_check_is_rejected_while_another_one_runs(app, fake_redis, monkeypatch):
+async def test_check_is_rejected_while_another_one_runs(app, fake_leases, monkeypatch):
     async def slow_blueprints(limit):
         await asyncio.sleep(0.05)
         return []
@@ -150,19 +150,19 @@ async def test_check_is_rejected_while_another_one_runs(app, fake_redis, monkeyp
     get_blueprints.assert_awaited_once()
 
     # the lease is released along with the check
-    assert routes._CHECK_LEASE_KEY not in fake_redis.values
+    assert routes._CHECK_LEASE_KEY not in fake_leases.documents
     _, status = await check()
     assert status == 200
 
 
-async def test_the_check_lease_is_released_when_the_check_fails(app, fake_redis, monkeypatch):
+async def test_the_check_lease_is_released_when_the_check_fails(app, fake_leases, monkeypatch):
     monkeypatch.setattr(routes, "get_blueprints_by_last_checked_time", mock.AsyncMock(side_effect=RuntimeError("boom")))
 
     async with app.test_request_context("/internal/check"):
         with pytest.raises(RuntimeError):
             await routes.check(50)
 
-    assert routes._CHECK_LEASE_KEY not in fake_redis.values
+    assert routes._CHECK_LEASE_KEY not in fake_leases.documents
 
 
 @pytest.fixture(autouse=True)
