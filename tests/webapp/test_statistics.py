@@ -809,12 +809,17 @@ async def test_a_cancelled_refresh_leaves_no_lease_behind(fake_leases, monkeypat
 
     async def slowly_update_one(query, update, upsert=False):
         nonlocal slow_renewal
-        if slow_renewal:
-            slow_renewal = False
-            renewing.set()
-            # as motor, goes on when the coroutine awaiting it is cancelled
-            await asyncio.shield(asyncio.sleep(0.2))
-        return await update_one(query, update, upsert)
+        if not slow_renewal:
+            return await update_one(query, update, upsert)
+
+        async def late_update_one():
+            await asyncio.sleep(0.2)
+            return await update_one(query, update, upsert)
+
+        slow_renewal = False
+        renewing.set()
+        # as motor, goes on when the coroutine awaiting it is cancelled
+        return await asyncio.shield(late_update_one())
 
     async def collect(installation, bot_login):
         nonlocal slow_renewal
