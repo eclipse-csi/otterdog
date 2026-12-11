@@ -12,7 +12,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from logging import getLogger
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from pymongo.errors import DuplicateKeyError
@@ -22,34 +22,16 @@ from otterdog.webapp.db.models import LeaseModel
 from otterdog.webapp.utils import current_utc_time
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Coroutine
+    from collections.abc import AsyncIterator
     from datetime import datetime
-    from typing import Any
 
     from motor.motor_asyncio import AsyncIOMotorCollection
 
 logger = getLogger(__name__)
 
-T = TypeVar("T")
-
 
 def _leases() -> AsyncIOMotorCollection:
     return mongo.odm.get_collection(LeaseModel)
-
-
-async def _completed(operation: Coroutine[Any, Any, T]) -> T:
-    """
-    Awaits an operation until it completes, even if cancelled meanwhile, then lets the cancellation propagate.
-
-    Motor runs each operation in a thread, which a cancellation does not stop: the operation would otherwise go
-    on unnoticed, and could complete after the ones that the cancellation leads to, e.g. a release.
-    """
-    task = asyncio.ensure_future(operation)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.wait([task])
-        raise
 
 
 class Lease:
@@ -75,7 +57,7 @@ class Lease:
         try:
             # takes over an expired lease or creates a missing one: the filter does not match a lease that
             # another worker holds, and the insertion that the upsert then attempts fails on its key, while
-            # a lease already claimed through this instance, e.g. by a concurrent renewal, is matched
+            # a lease already claimed through this instance is matched
             await _leases().update_one(
                 {"_id": self.key, "$or": [{"expires_at": {"$lte": now}}, {"token": self._token}]},
                 {"$set": {"token": self._token, "expires_at": self._expiry(now)}},
@@ -94,15 +76,11 @@ class Lease:
         """
         Extends the lease, and returns whether it is still held.
 
-        A lease that expired is claimed again, unless another worker took it over meanwhile: it is then
-        lost for good, while the work it protects goes on.
-
-        A renewal that is cancelled completes all the same before the cancellation propagates, so that it can
-        not claim the lease again after the release that follows.
+        A lease that MongoDB removed once expired is lost for good, as one that another worker took over, while
+        the work it protects goes on: a renewal never claims a lease, as one completing late, e.g. after a
+        cancellation, which does not stop the thread in which motor runs it, would otherwise claim again a lease
+        that was released meanwhile.
         """
-        return await _completed(self._renew())
-
-    async def _renew(self) -> bool:
         if self._lost:
             return False
 
@@ -113,12 +91,8 @@ class Lease:
         if result.matched_count == 1:
             return True
 
-        if await self.acquire():
-            logger.warning("the lease '%s' had expired, claimed it again", self.key)
-            return True
-
         self._lost = True
-        logger.warning("the lease '%s' expired and has been taken over by another worker", self.key)
+        logger.warning("the lease '%s' is not held anymore, it expired or has been released", self.key)
         return False
 
     async def release(self) -> None:
@@ -133,8 +107,7 @@ class Lease:
         try:
             yield
         finally:
-            # waits for a renewal in progress, which could otherwise claim the lease again after its release, and
-            # releases the lease even if cancelled meanwhile, e.g. as the webapp shuts down
+            # the lease is released even if cancelled meanwhile, e.g. as the webapp shuts down
             done.set()
             try:
                 await renewal

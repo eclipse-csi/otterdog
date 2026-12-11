@@ -889,8 +889,7 @@ async def refresh_organization_digests() -> None:
         try:
             await lease.renew()
         except Exception as ex:
-            # the lease expires if it can not be renewed anymore, the refresh goes on: raising would end it while
-            # organizations are still being collected, whose next renewal would claim the released lease again
+            # the lease expires if it can not be renewed anymore, the refresh goes on
             logger.warning("could not renew the lease '%s': %r", lease.key, ex)
 
     try:

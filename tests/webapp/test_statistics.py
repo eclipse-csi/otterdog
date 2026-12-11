@@ -685,8 +685,8 @@ async def test_a_refresh_of_the_digests_is_skipped_while_another_one_runs(fake_l
 
 async def test_a_refresh_whose_lease_could_not_be_renewed_releases_it_once_completed(fake_leases, monkeypatch):
     """
-    A renewal failing, e.g. while MongoDB fails over, must not end the refresh before the organizations still being
-    collected: their next renewal would claim the released lease again, blocking the next refreshes until it expires.
+    A renewal failing, e.g. while MongoDB fails over, must not end the refresh: the lease expires if it can not be
+    renewed anymore, while the organizations still being collected are not left to another refresh.
     """
     import asyncio
     from unittest.mock import AsyncMock
@@ -746,10 +746,12 @@ async def test_a_refresh_whose_lease_could_not_be_renewed_releases_it_once_compl
     assert outcome is None
 
 
-async def test_a_cancelled_refresh_releases_its_lease_after_the_renewal_in_progress(fake_leases, monkeypatch):
+@pytest.mark.parametrize("cancellations", [1, 2])
+async def test_a_cancelled_refresh_leaves_no_lease_behind(fake_leases, monkeypatch, cancellations):
     """
-    The refresh is cancelled, e.g. as the webapp shuts down, while a renewal claims again the lease that MongoDB
-    removed once expired: that renewal completes anyway, and must not do so after the release.
+    Cancelled, e.g. as the webapp shuts down, the refresh cancels the collections in progress, each renewing the lease
+    as it ends, while gather ends with the first of them. Quart then cancels the tasks still running a second time,
+    which ends the refresh before its collections: a renewal completing after the release must not claim the lease.
     """
     import asyncio
     from unittest.mock import AsyncMock
@@ -760,34 +762,46 @@ async def test_a_cancelled_refresh_releases_its_lease_after_the_renewal_in_progr
         def __init__(self, github_id):
             self.github_id = github_id
 
-    claiming = asyncio.Event()
+    slow_renewal = False
+    renewing = asyncio.Event()
     update_one = fake_leases.update_one
 
-    async def tracked_update_one(query, update, upsert=False):
-        if upsert and fake_leases.upsert_delay > 0:
-            claiming.set()
+    async def slowly_update_one(query, update, upsert=False):
+        nonlocal slow_renewal
+        if slow_renewal:
+            slow_renewal = False
+            renewing.set()
+            # as motor, goes on when the coroutine awaiting it is cancelled
+            await asyncio.shield(asyncio.sleep(0.2))
         return await update_one(query, update, upsert)
 
     async def collect(installation, bot_login):
-        del fake_leases.documents[statistics._REFRESH_LOCK_KEY]
-        fake_leases.upsert_delay = 0.2
+        nonlocal slow_renewal
+        if installation.github_id == "blocked":
+            await asyncio.Event().wait()
+        # the renewal that follows takes a while
+        slow_renewal = True
         return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
 
-    monkeypatch.setattr(fake_leases, "update_one", tracked_update_one)
+    installations = [_Installation("blocked"), _Installation("collected")]
+    monkeypatch.setattr(fake_leases, "update_one", slowly_update_one)
     monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
-    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=[_Installation("org")]))
+    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=installations))
     monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
     monkeypatch.setattr(statistics, "_store_digest", AsyncMock())
 
     async with asyncio.timeout(5):
         refresh = asyncio.create_task(statistics.refresh_organization_digests())
-        await claiming.wait()
-        refresh.cancel()
+        await renewing.wait()
+
+        for _ in range(cancellations):
+            refresh.cancel()
+            await asyncio.sleep(0.01)
 
         with pytest.raises(asyncio.CancelledError):
             await refresh
 
-        # leaves the time to complete to a claim that the cancellation did not wait for
+        # leaves the time to complete to a renewal that the release did not wait for
         await asyncio.sleep(0.3)
 
     assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
