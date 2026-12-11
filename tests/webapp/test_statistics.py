@@ -848,24 +848,53 @@ async def test_a_cancelled_refresh_leaves_no_lease_behind(fake_leases, monkeypat
     assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
 
 
-class _RedisLosingTheReplyOfAClaim:
+class _RedisLosingReplies:
     """
-    Applies a claim, a SET NX, but loses its reply: the client sends it again, and returns the nil of that retry,
-    which finds the key already set.
+    Applies the commands of the statistics jobs, but loses the replies of some: the client sends such a command again,
+    and returns the reply of that retry. A claim, a SET NX, then finds the key it set itself, and another worker may
+    claim the key before a deletion is sent again.
     """
 
-    def __init__(self, values: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        values: dict[str, str] | None = None,
+        *,
+        claims_lose_replies: bool = False,
+        claim_while_deleting: str | None = None,
+    ) -> None:
         self.values = dict(values or {})
+        self.claims_lose_replies = claims_lose_replies
+        self.claim_while_deleting = claim_while_deleting
 
     async def get(self, key):
         return self.values.get(key)
 
     async def set(self, key, value, nx=False, ex=None):
-        if not nx or key not in self.values:
-            self.values[key] = value
+        if nx and key in self.values:
+            return None
+
+        self.values[key] = value
+        return None if nx and self.claims_lose_replies else True
 
     async def delete(self, key):
-        self.values.pop(key, None)
+        self._sent_again(key, lambda: self.values.pop(key, None))
+
+    async def eval(self, script, numkeys, key, value):
+        from otterdog.webapp import statistics
+
+        assert script == statistics._DELETE_IF_UNCHANGED
+
+        def delete_if_unchanged() -> None:
+            if self.values.get(key) == value:
+                del self.values[key]
+
+        self._sent_again(key, delete_if_unchanged)
+
+    def _sent_again(self, key, command) -> None:
+        command()
+        if self.claim_while_deleting is not None:
+            self.values[key] = self.claim_while_deleting
+            command()
 
 
 async def test_a_job_whose_claim_was_sent_again_after_its_reply_was_lost_is_started(monkeypatch):
@@ -875,7 +904,7 @@ async def test_a_job_whose_claim_was_sent_again_after_its_reply_was_lost_is_star
 
     from otterdog.webapp import statistics
 
-    redis = _RedisLosingTheReplyOfAClaim()
+    redis = _RedisLosingReplies(claims_lose_replies=True)
 
     def start(job, key, *args):
         redis.values[key] = json.dumps({"status": "done", "result": {}})
@@ -898,7 +927,7 @@ async def test_a_job_claimed_by_another_worker_is_not_started_again(monkeypatch)
 
     key = statistics._job_key("month", "all", None)
     running = {"status": "running", "processed": 0, "total": 0, "fetched": 0}
-    redis = _RedisLosingTheReplyOfAClaim({key: json.dumps({**running, "claim": "of another worker"})})
+    redis = _RedisLosingReplies({key: json.dumps({**running, "claim": "of another worker"})})
 
     app = Mock()
     monkeypatch.setattr(statistics, "get_redis", lambda: redis)
@@ -908,3 +937,29 @@ async def test_a_job_claimed_by_another_worker_is_not_started_again(monkeypatch)
 
     app.add_background_task.assert_not_called()
     assert state == running
+
+
+async def test_a_terminal_state_is_dropped_without_a_claim_made_meanwhile(monkeypatch):
+    """
+    The deletion of the terminal state of a job was applied but its reply lost, and another worker claimed the key
+    before the client sent the deletion again: that claim must remain, or yet another worker would start the job.
+    """
+    import json
+    from unittest.mock import Mock
+
+    from otterdog.webapp import statistics
+
+    key = statistics._job_key("month", "all", None)
+    failed = {"status": "failed", "error": "rate limit exceeded"}
+    claim = json.dumps({"status": "running", "processed": 0, "total": 0, "fetched": 0, "claim": "of another worker"})
+    redis = _RedisLosingReplies({key: json.dumps(failed)}, claim_while_deleting=claim)
+
+    app = Mock()
+    monkeypatch.setattr(statistics, "get_redis", lambda: redis)
+    monkeypatch.setattr(statistics, "current_app", app)
+
+    state = await statistics.get_pull_request_activity_job("month", "all", None, None)
+
+    assert state == failed
+    app.add_background_task.assert_not_called()
+    assert redis.values.get(key) == claim

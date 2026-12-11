@@ -93,6 +93,10 @@ _FAST_PATH_POLL_IN_SECONDS = 0.05
 _REFRESH_LOCK_KEY = "pull-request-activity-refresh"
 _REFRESH_LOCK_TTL = 300
 
+# drops the terminal state of a job only if it is still the one that was read: the client sends a command again
+# when its reply was lost, an unconditional deletion could then drop the claim that another worker made meanwhile
+_DELETE_IF_UNCHANGED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end"
+
 _APP_BOT_LOGIN: str | None = None
 _APP_BOT_LOGIN_LOCK = asyncio.Lock()
 
@@ -1002,13 +1006,13 @@ async def _wait_for_job(key: str) -> dict[str, Any] | None:
     while True:
         await asyncio.sleep(_FAST_PATH_POLL_IN_SECONDS)
 
-        state = await redis.get(key)
-        if state is None:
+        value = await redis.get(key)
+        if value is None:
             return None
 
-        state = json.loads(state)
+        state = json.loads(value)
         if state.get("status") in ("done", "failed"):
-            await redis.delete(key)
+            await redis.eval(_DELETE_IF_UNCHANGED, 1, key, value)
             return state
 
 
@@ -1040,7 +1044,7 @@ async def get_pull_request_activity_job(
     token = uuid4().hex
     claimed = await redis.set(key, json.dumps({**initial_state, "claim": token}), nx=True, ex=_JOB_TTL_IN_SECONDS)
 
-    state = None
+    value = state = None
     if not claimed:
         value = await redis.get(key)
         state = json.loads(value) if value is not None else None
@@ -1066,6 +1070,6 @@ async def get_pull_request_activity_job(
 
     # a terminal state is only of interest once, dropping it lets a later request start over
     if state.get("status") in ("done", "failed"):
-        await redis.delete(key)
+        await redis.eval(_DELETE_IF_UNCHANGED, 1, key, value)
 
     return state
