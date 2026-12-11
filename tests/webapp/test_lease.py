@@ -47,6 +47,22 @@ async def test_an_expired_lease_is_taken_over(fake_leases):
     assert fake_leases.documents["key"]["token"] == second._token
 
 
+async def test_a_lease_claimed_too_slowly_is_given_up(fake_leases):
+    """
+    Its expiry was set before the claim, e.g. delayed while MongoDB fails over: it may expire, and another worker
+    take it over, before its holder first renews it.
+    """
+    slow = Lease("key", 0.3)
+    other = Lease("key", 300)
+    fake_leases.upsert_delay = 0.2
+
+    assert await slow.acquire() is False
+    assert "key" not in fake_leases.documents
+
+    fake_leases.upsert_delay = 0
+    assert await other.acquire() is True
+
+
 async def test_a_lease_is_only_renewed_and_released_by_its_holder(fake_leases):
     """The lease of a stalled holder may have expired and been taken over meanwhile."""
     stalled = Lease("key", 300)
