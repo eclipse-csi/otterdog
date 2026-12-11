@@ -53,6 +53,8 @@ class Lease:
         self._lost = False
 
     async def acquire(self) -> bool:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         now = current_utc_time()
         try:
             # takes over an expired lease or creates a missing one: the filter does not match a lease that
@@ -68,6 +70,13 @@ class Lease:
             # instance: the lease is then held all the same
             if await _leases().find_one({"_id": self.key, "token": self._token}) is None:
                 return False
+
+        # the expiry was set before a claim that took long, e.g. while MongoDB fails over: the lease is given up
+        # if it may expire, and another worker take it over, before it is first renewed
+        if loop.time() - started >= self.ttl / 3:
+            logger.warning("the lease '%s' was claimed too slowly to be held safely, giving it up", self.key)
+            await self.release()
+            return False
 
         self._lost = False
         return True
