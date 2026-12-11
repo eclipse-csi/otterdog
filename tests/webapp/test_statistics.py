@@ -746,6 +746,47 @@ async def test_a_refresh_whose_lease_could_not_be_renewed_releases_it_once_compl
     assert outcome is None
 
 
+async def test_the_collections_in_progress_are_stopped_once_one_failed(monkeypatch):
+    """They would otherwise go on querying GitHub after the caller reported the failure, e.g. of a statistics job."""
+    import asyncio
+
+    from otterdog.webapp import statistics
+
+    class _Installation:
+        def __init__(self, github_id):
+            self.github_id = github_id
+
+    outcome = {}
+
+    async def collect(installation, bot_login):
+        if installation.github_id == "slow":
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                outcome["slow"] = "cancelled"
+                raise
+        return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
+
+    async def no_store(org_id, digest):
+        return None
+
+    async def progress(processed, total, fetched):
+        # e.g. the state of a job that could not be stored
+        if processed == 1:
+            raise ConnectionError("redis is not available")
+
+    monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
+    monkeypatch.setattr(statistics, "_store_digest", no_store)
+
+    installations = [_Installation("fast"), _Installation("slow")]
+
+    async with asyncio.timeout(5):
+        with pytest.raises(ConnectionError):
+            await statistics.collect_organization_digests(installations, "otterdog", progress, refresh=True)
+
+    assert outcome == {"slow": "cancelled"}
+
+
 @pytest.mark.parametrize("cancellations", [1, 2])
 async def test_a_cancelled_refresh_leaves_no_lease_behind(fake_leases, monkeypatch, cancellations):
     """

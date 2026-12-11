@@ -524,7 +524,16 @@ async def collect_organization_digests(
                 if progress is not None:
                     await progress(processed, total, fetched)
 
-    results = await asyncio.gather(*[collect(x) for x in missing])
+    tasks = [asyncio.ensure_future(collect(x)) for x in missing]
+    try:
+        results = await asyncio.gather(*tasks)
+    except BaseException:
+        # gather does not wait for the other collections once one failed or was cancelled: they are stopped and
+        # waited for, so that none goes on once the caller moved on, e.g. released the lease of a refresh
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait(tasks)
+        raise
 
     digests.extend(x for x in results if x is not None)
     failed = [installation.github_id for installation, result in zip(missing, results, strict=True) if result is None]
