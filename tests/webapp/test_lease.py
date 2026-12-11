@@ -62,25 +62,24 @@ async def test_a_lease_is_only_renewed_and_released_by_its_holder(fake_leases):
     assert fake_leases.renewals == 0
 
 
-async def test_an_expired_lease_that_nobody_took_over_is_claimed_again(fake_leases):
-    """MongoDB removed it once expired, while its holder stalled."""
+async def test_an_expired_lease_that_nobody_took_over_is_lost(fake_leases):
+    """MongoDB removed it once expired, while its holder stalled: a renewal never claims a lease."""
     lease = Lease("key", 300)
     await lease.acquire()
     del fake_leases.documents["key"]
 
-    assert await lease.renew() is True
-    assert fake_leases.documents["key"]["token"] == lease._token
+    assert await asyncio.gather(*(lease.renew() for _ in range(10))) == [False] * 10
+    assert "key" not in fake_leases.documents
 
 
-async def test_concurrent_renewals_keep_a_lease_that_was_removed(fake_leases):
-    """The refresh of the statistics renews its lease as its collections progress, in parallel."""
+async def test_a_renewal_after_the_release_does_not_claim_the_lease_again(fake_leases):
+    """A renewal may complete late, e.g. one that was cancelled, which does not stop the thread in which motor runs it."""
     lease = Lease("key", 300)
     await lease.acquire()
-    del fake_leases.documents["key"]
+    await lease.release()
 
-    assert await asyncio.gather(*(lease.renew() for _ in range(10))) == [True] * 10
-    assert fake_leases.documents["key"]["token"] == lease._token
-    assert await lease.renew() is True
+    assert await lease.renew() is False
+    assert "key" not in fake_leases.documents
 
 
 async def test_a_held_lease_is_renewed_and_released_afterward(fake_leases):
@@ -116,44 +115,60 @@ async def test_a_held_lease_is_no_longer_renewed_once_taken_over(fake_leases):
     assert fake_leases.documents["key"]["token"] == other._token
 
 
-async def test_a_lease_claimed_again_while_the_block_completes_is_released(fake_leases):
-    """MongoDB removed the expired lease of a stalled holder, whose renewal claims it again as the block completes."""
+async def test_a_held_lease_cancelled_twice_is_released(fake_leases):
+    """
+    As the webapp shuts down, quart cancels the background tasks still running a second time: the renewal in
+    progress, of a lease that MongoDB removed once expired, must not leave a lease behind.
+    """
     lease = Lease("key", 0.3)
     await lease.acquire()
-    fake_leases.upsert_delay = 0.2
-
-    async with lease.held():
-        del fake_leases.documents["key"]
-        # the renewal starts claiming the lease again at 0.1s, and completes at 0.3s
-        await asyncio.sleep(0.15)
-
-    await asyncio.sleep(0.3)
-    assert "key" not in fake_leases.documents
-
-
-async def test_a_lease_claimed_again_while_a_cancelled_block_completes_is_released(fake_leases):
-    """The holder is cancelled, e.g. as the webapp shuts down, while waiting for its renewal to claim the lease again."""
-    lease = Lease("key", 0.3)
-    await lease.acquire()
-    fake_leases.upsert_delay = 0.2
     completed = asyncio.Event()
 
     async def hold() -> None:
         async with lease.held():
             del fake_leases.documents["key"]
-            # the renewal starts claiming the lease again at 0.1s, and completes at 0.3s
+            # the renewal starts at 0.1s
             await asyncio.sleep(0.15)
             completed.set()
 
     holder = asyncio.create_task(hold())
     await completed.wait()
     holder.cancel()
+    await asyncio.sleep(0.01)
+    holder.cancel()
 
     with pytest.raises(asyncio.CancelledError):
         await holder
 
-    # leaves the time to complete to a claim that the cancellation did not wait for
+    # leaves the time to complete to an operation that the cancellation did not wait for
     await asyncio.sleep(0.3)
+    assert "key" not in fake_leases.documents
+
+
+async def test_a_held_lease_cancelled_while_its_block_completes_is_released(fake_leases):
+    lease = Lease("key", 300)
+    await lease.acquire()
+    renewing = asyncio.Event()
+
+    async def renew() -> bool:
+        renewing.set()
+        await asyncio.sleep(0.2)
+        return True
+
+    async def hold() -> None:
+        with mock.patch.object(lease, "renew", renew), mock.patch.object(lease, "ttl", 0.03):
+            async with lease.held():
+                await renewing.wait()
+
+    holder = asyncio.create_task(hold())
+    await renewing.wait()
+    await asyncio.sleep(0.01)
+    # the block completed, held() waits for the renewal in progress
+    holder.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+
     assert "key" not in fake_leases.documents
 
 
