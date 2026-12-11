@@ -54,6 +54,7 @@ async def init_mongo_database(mongo: Mongo) -> None:
         BlueprintStatusModel,
         ConfigurationModel,
         InstallationModel,
+        LeaseModel,
         PolicyModel,
         PolicyStatusModel,
         PullRequestModel,
@@ -76,5 +77,6 @@ async def init_mongo_database(mongo: Mongo) -> None:
             BlueprintModel,
             BlueprintStatusModel,
             ScorecardResultModel,
+            LeaseModel,
         ]  # type: ignore
     )

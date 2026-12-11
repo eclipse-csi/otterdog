@@ -136,7 +136,10 @@ class ValidatePullRequestTask(InstallationBasedTask, Task[ValidationResult]):
         if isinstance(result_or_exception, Exception):
             # e.g. the comment of the previous validation has not been replaced, its status still applies
             self.schedule_automerge_task(self.org_id, self.repo_name, self.pull_request_number)
-            await self._create_failure_status()
+            # failed before retrieving the pull request, e.g. while reading the installation token:
+            # there is no commit to report on
+            if hasattr(self, "_pull_request"):
+                await self._create_failure_status()
         else:
             await self._update_final_status(result_or_exception)
 

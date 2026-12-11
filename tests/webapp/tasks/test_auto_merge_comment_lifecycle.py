@@ -102,7 +102,7 @@ class _Comments:
 
 
 @pytest.fixture
-async def github(app, monkeypatch, fake_redis):
+async def github(app, monkeypatch, fake_leases):
     store = _PullRequestStore()
     comments = _Comments()
 
@@ -277,9 +277,9 @@ async def test_status_reflects_the_latest_state_when_updated_concurrently(github
     assert not _shows_ready_to_merge(github)
 
 
-async def test_status_is_updated_without_redis(github, monkeypatch):
+async def test_status_is_updated_when_the_lease_cannot_be_acquired(github, monkeypatch):
     _validated(github)
-    monkeypatch.setattr("otterdog.webapp.lease.get_redis", Mock(side_effect=RuntimeError("redis not available")))
+    monkeypatch.setattr("otterdog.webapp.lease._leases", Mock(side_effect=RuntimeError("database not available")))
 
     await _update_status()
 

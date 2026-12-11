@@ -19,7 +19,7 @@ from quart import render_template
 
 from otterdog.webapp.db.models import TaskModel
 from otterdog.webapp.db.service import find_pull_request
-from otterdog.webapp.lease import RedisLease
+from otterdog.webapp.lease import Lease
 from otterdog.webapp.tasks import InstallationBasedTask, Task
 from otterdog.webapp.utils import (
     describe_admin_teams,
@@ -61,9 +61,9 @@ async def auto_merge_comment_lease(org_id: str, repo_name: str, pull_request_num
     Updates the auto-merge status of a pull request in one worker process at a time: the tasks scheduled at about the
     same time, e.g. by the validation and an approval, would otherwise overwrite each other with outdated states.
 
-    The status is updated anyway if the lease cannot be acquired, e.g. if redis is not available.
+    The status is updated anyway if the lease cannot be acquired, e.g. if the database is not available.
     """
-    lease = RedisLease(f"otterdog:auto-merge-comment:{org_id}/{repo_name}#{pull_request_number}", _LEASE_TTL_IN_SECONDS)
+    lease = Lease(f"otterdog:auto-merge-comment:{org_id}/{repo_name}#{pull_request_number}", _LEASE_TTL_IN_SECONDS)
 
     acquired = False
     try:

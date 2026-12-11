@@ -7,55 +7,189 @@
 #  *******************************************************************************
 
 import asyncio
+from datetime import timedelta
+from unittest import mock
 
 import pytest
 
-from otterdog.webapp.lease import RedisLease
+from otterdog.webapp.db.models import LeaseModel
+from otterdog.webapp.lease import Lease
+from otterdog.webapp.utils import current_utc_time
 
 
-async def test_a_lease_is_held_by_a_single_holder(fake_redis):
-    first = RedisLease("key", 300)
-    second = RedisLease("key", 300)
+def _expire(fake_leases, key: str = "key") -> None:
+    fake_leases.documents[key]["expires_at"] = current_utc_time() - timedelta(seconds=1)
+
+
+async def test_a_lease_is_held_by_a_single_holder(fake_leases):
+    first = Lease("key", 300)
+    second = Lease("key", 300)
 
     assert await first.acquire() is True
     assert await second.acquire() is False
-    assert fake_redis.ttls["key"] == 300
+
+    expires_in = fake_leases.documents["key"]["expires_at"] - current_utc_time()
+    assert timedelta(seconds=299) < expires_in <= timedelta(seconds=300)
 
     await first.release()
 
     assert await second.acquire() is True
 
 
-async def test_a_lease_is_only_released_by_its_holder(fake_redis):
+async def test_an_expired_lease_is_taken_over(fake_leases):
+    """Its holder disappeared without releasing it."""
+    first = Lease("key", 300)
+    second = Lease("key", 300)
+    await first.acquire()
+    _expire(fake_leases)
+
+    assert await second.acquire() is True
+    assert fake_leases.documents["key"]["token"] == second._token
+
+
+async def test_a_lease_claimed_too_slowly_is_given_up(fake_leases):
+    """
+    Its expiry was set before the claim, e.g. delayed while MongoDB fails over: it may expire, and another worker
+    take it over, before its holder first renews it.
+    """
+    slow = Lease("key", 0.3)
+    other = Lease("key", 300)
+    fake_leases.upsert_delay = 0.2
+
+    assert await slow.acquire() is False
+    assert "key" not in fake_leases.documents
+
+    fake_leases.upsert_delay = 0
+    assert await other.acquire() is True
+
+
+async def test_a_lease_is_only_renewed_and_released_by_its_holder(fake_leases):
     """The lease of a stalled holder may have expired and been taken over meanwhile."""
-    holder = RedisLease("key", 300)
-    stalled = RedisLease("key", 300)
+    stalled = Lease("key", 300)
+    holder = Lease("key", 300)
+    await stalled.acquire()
+    _expire(fake_leases)
     await holder.acquire()
 
+    assert await stalled.renew() is False
     await stalled.release()
-    await stalled.renew()
 
-    assert "key" in fake_redis.values
-    assert fake_redis.renewals == 0
+    assert fake_leases.documents["key"]["token"] == holder._token
+    assert fake_leases.renewals == 0
 
 
-async def test_a_held_lease_is_renewed_and_released_afterward(fake_redis):
-    lease = RedisLease("key", 1)
+async def test_an_expired_lease_that_nobody_took_over_is_lost(fake_leases):
+    """MongoDB removed it once expired, while its holder stalled: a renewal never claims a lease."""
+    lease = Lease("key", 300)
+    await lease.acquire()
+    del fake_leases.documents["key"]
+
+    assert await asyncio.gather(*(lease.renew() for _ in range(10))) == [False] * 10
+    assert "key" not in fake_leases.documents
+
+
+async def test_a_renewal_after_the_release_does_not_claim_the_lease_again(fake_leases):
+    """A renewal may complete late, e.g. one that was cancelled, which does not stop the thread in which motor runs it."""
+    lease = Lease("key", 300)
+    await lease.acquire()
+    await lease.release()
+
+    assert await lease.renew() is False
+    assert "key" not in fake_leases.documents
+
+
+async def test_a_held_lease_is_renewed_and_released_afterward(fake_leases):
+    lease = Lease("key", 1)
     await lease.acquire()
 
     async with lease.held():
         await asyncio.sleep(0.45)
-        assert fake_redis.renewals == 1
+        assert fake_leases.renewals == 1
 
-    assert "key" not in fake_redis.values
+    assert "key" not in fake_leases.documents
 
     # the renewal stopped along with the block
     await asyncio.sleep(0.4)
-    assert fake_redis.renewals == 1
+    assert fake_leases.renewals == 1
 
 
-async def test_a_held_lease_is_released_when_the_block_fails(fake_redis):
-    lease = RedisLease("key", 300)
+async def test_a_held_lease_is_no_longer_renewed_once_taken_over(fake_leases):
+    lease = Lease("key", 1)
+    other = Lease("key", 1)
+    await lease.acquire()
+
+    with mock.patch.object(lease, "renew", wraps=lease.renew) as renew:
+        async with lease.held():
+            _expire(fake_leases)
+            await other.acquire()
+
+            await asyncio.sleep(0.8)
+
+    # the first renewal found the lease taken over, there was none afterward
+    assert renew.await_count == 1
+    # nor did the release drop the lease of the other holder
+    assert fake_leases.documents["key"]["token"] == other._token
+
+
+async def test_a_held_lease_cancelled_twice_is_released(fake_leases):
+    """
+    As the webapp shuts down, quart cancels the background tasks still running a second time: the renewal in
+    progress, of a lease that MongoDB removed once expired, must not leave a lease behind.
+    """
+    lease = Lease("key", 0.3)
+    await lease.acquire()
+    completed = asyncio.Event()
+
+    async def hold() -> None:
+        async with lease.held():
+            del fake_leases.documents["key"]
+            # the renewal starts at 0.1s
+            await asyncio.sleep(0.15)
+            completed.set()
+
+    holder = asyncio.create_task(hold())
+    await completed.wait()
+    holder.cancel()
+    await asyncio.sleep(0.01)
+    holder.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+
+    # leaves the time to complete to an operation that the cancellation did not wait for
+    await asyncio.sleep(0.3)
+    assert "key" not in fake_leases.documents
+
+
+async def test_a_held_lease_cancelled_while_its_block_completes_is_released(fake_leases):
+    lease = Lease("key", 300)
+    await lease.acquire()
+    renewing = asyncio.Event()
+
+    async def renew() -> bool:
+        renewing.set()
+        await asyncio.sleep(0.2)
+        return True
+
+    async def hold() -> None:
+        with mock.patch.object(lease, "renew", renew), mock.patch.object(lease, "ttl", 0.03):
+            async with lease.held():
+                await renewing.wait()
+
+    holder = asyncio.create_task(hold())
+    await renewing.wait()
+    await asyncio.sleep(0.01)
+    # the block completed, held() waits for the renewal in progress
+    holder.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+
+    assert "key" not in fake_leases.documents
+
+
+async def test_a_held_lease_is_released_when_the_block_fails(fake_leases):
+    lease = Lease("key", 300)
     await lease.acquire()
 
     async def fail_while_held() -> None:
@@ -65,4 +199,11 @@ async def test_a_held_lease_is_released_when_the_block_fails(fake_redis):
     with pytest.raises(RuntimeError, match="boom"):
         await fail_while_held()
 
-    assert "key" not in fake_redis.values
+    assert "key" not in fake_leases.documents
+
+
+def test_the_leases_that_expired_are_removed_by_mongodb():
+    (index,) = LeaseModel.__indexes__()
+
+    assert index.document["key"] == {"expires_at": 1}
+    assert index.document["expireAfterSeconds"] == 0

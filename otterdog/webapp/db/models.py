@@ -13,7 +13,9 @@ from enum import StrEnum
 from logging import getLogger
 from typing import Any
 
+import pymongo
 from odmantic import EmbeddedModel, Field, Model
+from odmantic.config import ODMConfigDict
 
 from otterdog.webapp.utils import current_utc_time
 
@@ -325,3 +327,16 @@ class ScorecardResultModel(Model):
     score: float | None = None
     scorecard_version: str | None = None
     checks: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class LeaseModel(Model):
+    """A claim on some work held by a single worker process of the webapp at a time, see otterdog.webapp.lease."""
+
+    key: str = Field(primary_field=True)
+    token: str
+    expires_at: datetime
+
+    model_config = ODMConfigDict(
+        # removes the leases that expired without being released, e.g. by a worker that disappeared
+        indexes=lambda: [pymongo.IndexModel([("expires_at", pymongo.ASCENDING)], expireAfterSeconds=0)],
+    )

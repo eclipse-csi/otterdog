@@ -26,7 +26,7 @@ from otterdog.webapp.db.service import (
     track_installation_tasks,
     update_installations_from_config,
 )
-from otterdog.webapp.lease import RedisLease
+from otterdog.webapp.lease import Lease
 from otterdog.webapp.statistics import refresh_organization_digests
 from otterdog.webapp.utils import (
     current_utc_time,
@@ -172,7 +172,7 @@ async def init():
     The refresh goes on in background tasks after the response, the lease is held until
     they have completed, as calling again meanwhile would schedule all of them once more.
     """
-    lease = RedisLease(_INIT_LEASE_KEY, _LEASE_TTL_IN_SECONDS)
+    lease = Lease(_INIT_LEASE_KEY, _LEASE_TTL_IN_SECONDS)
     if not await lease.acquire():
         return _already_running("an initialization")
 
@@ -192,7 +192,7 @@ async def init():
     return {}, 200
 
 
-async def _hold_until_completed(lease: RedisLease, tracker: InstallationTaskTracker) -> None:
+async def _hold_until_completed(lease: Lease, tracker: InstallationTaskTracker) -> None:
     async with lease.held():
         try:
             await asyncio.wait_for(tracker.wait(), timeout=INIT_MAX_DURATION_IN_SECONDS)
@@ -207,7 +207,7 @@ async def _hold_until_completed(lease: RedisLease, tracker: InstallationTaskTrac
 @blueprint.route("/check/<int:limit>")
 async def check(limit: int):
     """Evaluates the blueprints, once at a time across all workers."""
-    lease = RedisLease(_CHECK_LEASE_KEY, _LEASE_TTL_IN_SECONDS)
+    lease = Lease(_CHECK_LEASE_KEY, _LEASE_TTL_IN_SECONDS)
     if not await lease.acquire():
         return _already_running("a check of the blueprints")
 

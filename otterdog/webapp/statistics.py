@@ -31,6 +31,7 @@ from quart_redis import get_redis  # type: ignore
 
 from otterdog.providers.github.exception import RateLimitExceededException
 from otterdog.utils import unwrap
+from otterdog.webapp.lease import Lease
 from otterdog.webapp.utils import current_utc_time, get_graphql_api_for_installation
 
 if TYPE_CHECKING:
@@ -92,10 +93,9 @@ _FAST_PATH_POLL_IN_SECONDS = 0.05
 _REFRESH_LOCK_KEY = "pull-request-activity-refresh"
 _REFRESH_LOCK_TTL = 300
 
-# the lease may expire under a refresh that stalled, so ownership is checked before renewing or
-# releasing it, otherwise a refresh could drop the lock of the one that replaced it
-_RENEW_IF_OWNED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end"
-_RELEASE_IF_OWNED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end"
+# drops the terminal state of a job only if it is still the one that was read: the client sends a command again
+# when its reply was lost, an unconditional deletion could then drop the claim that another worker made meanwhile
+_DELETE_IF_UNCHANGED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end"
 
 _APP_BOT_LOGIN: str | None = None
 _APP_BOT_LOGIN_LOCK = asyncio.Lock()
@@ -528,7 +528,16 @@ async def collect_organization_digests(
                 if progress is not None:
                     await progress(processed, total, fetched)
 
-    results = await asyncio.gather(*[collect(x) for x in missing])
+    tasks = [asyncio.ensure_future(collect(x)) for x in missing]
+    try:
+        results = await asyncio.gather(*tasks)
+    except BaseException:
+        # gather does not wait for the other collections once one failed or was cancelled: they are stopped and
+        # waited for, so that none goes on once the caller moved on, e.g. released the lease of a refresh
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait(tasks)
+        raise
 
     digests.extend(x for x in results if x is not None)
     failed = [installation.github_id for installation, result in zip(missing, results, strict=True) if result is None]
@@ -880,20 +889,21 @@ async def refresh_organization_digests() -> None:
     Meant to be triggered out of band, e.g. by /internal/init, so that opening the statistics
     page never has to wait for hundreds of organizations to be queried.
 
-    A redis claim keeps a second refresh from starting while one is running, as they would query
+    A lease keeps a second refresh from starting while one is running, as they would query
     the very same organizations and spend the rate limit twice.
     """
 
-    redis = get_redis()
-    token = uuid4().hex
-
-    claimed = await redis.set(_REFRESH_LOCK_KEY, token, nx=True, ex=_REFRESH_LOCK_TTL)
-    if not claimed:
+    lease = Lease(_REFRESH_LOCK_KEY, _REFRESH_LOCK_TTL)
+    if not await lease.acquire():
         logger.info("a refresh of the pull request digests is already running, skipping this one")
         return
 
     async def renew_lease(processed: int, total: int, fetched: int) -> None:
-        await redis.eval(_RENEW_IF_OWNED, 1, _REFRESH_LOCK_KEY, token, _REFRESH_LOCK_TTL)
+        try:
+            await lease.renew()
+        except Exception as ex:
+            # the lease expires if it can not be renewed anymore, the refresh goes on
+            logger.warning("could not renew the lease '%s': %r", lease.key, ex)
 
     try:
         bot_login = await get_app_bot_login()
@@ -921,7 +931,7 @@ async def refresh_organization_digests() -> None:
                 ", ".join(failed[:20]) + (", ..." if len(failed) > 20 else ""),
             )
     finally:
-        await redis.eval(_RELEASE_IF_OWNED, 1, _REFRESH_LOCK_KEY, token)
+        await lease.release()
 
 
 def statistics_to_json(statistics: PullRequestStatistics, interval: str, time_range: str) -> dict[str, Any]:
@@ -996,13 +1006,13 @@ async def _wait_for_job(key: str) -> dict[str, Any] | None:
     while True:
         await asyncio.sleep(_FAST_PATH_POLL_IN_SECONDS)
 
-        state = await redis.get(key)
-        if state is None:
+        value = await redis.get(key)
+        if value is None:
             return None
 
-        state = json.loads(state)
+        state = json.loads(value)
         if state.get("status") in ("done", "failed"):
-            await redis.delete(key)
+            await redis.eval(_DELETE_IF_UNCHANGED, 1, key, value)
             return state
 
 
@@ -1029,8 +1039,17 @@ async def get_pull_request_activity_job(
     key = _job_key(interval, time_range, org_id)
     initial_state = {"status": "running", "processed": 0, "total": 0, "fetched": 0}
 
-    # claiming the key atomically makes sure that only one worker starts the collection
-    claimed = await redis.set(key, json.dumps(initial_state), nx=True, ex=_JOB_TTL_IN_SECONDS)
+    # claiming the key atomically makes sure that only one worker starts the collection, its token tells a claim
+    # that the client sent again after losing its reply, which then finds the key already set, from another one
+    token = uuid4().hex
+    claimed = await redis.set(key, json.dumps({**initial_state, "claim": token}), nx=True, ex=_JOB_TTL_IN_SECONDS)
+
+    value = state = None
+    if not claimed:
+        value = await redis.get(key)
+        state = json.loads(value) if value is not None else None
+        claimed = state is not None and state.pop("claim", None) == token
+
     if claimed:
         logger.info("collecting pull request statistics for key '%s'", key)
         current_app.add_background_task(_run_pull_request_activity_job, key, interval, time_range, since, org_id)
@@ -1045,15 +1064,12 @@ async def get_pull_request_activity_job(
 
         return finished_state if finished_state is not None else initial_state
 
-    state = await redis.get(key)
     if state is None:
         # the job expired between the two calls, let the client ask again
         return initial_state
 
-    state = json.loads(state)
-
     # a terminal state is only of interest once, dropping it lets a later request start over
     if state.get("status") in ("done", "failed"):
-        await redis.delete(key)
+        await redis.eval(_DELETE_IF_UNCHANGED, 1, key, value)
 
     return state

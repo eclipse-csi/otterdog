@@ -644,3 +644,327 @@ def test_the_wait_of_a_still_open_request_grows_with_time(fixed_now):
     # frozen now is 2026-03-11 12:00, so the request has been waiting for a day
     assert by_label["All requests"].median_hours == 24.0
     assert by_label["Merged only"].count == 0
+
+
+async def test_a_refresh_of_the_digests_is_skipped_while_another_one_runs(fake_leases, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from otterdog.webapp import statistics
+
+    refreshing = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def collect(installations, bot_login, progress, **kwargs):
+        await progress(1, 1, 1)
+        refreshing.set()
+        await finish.wait()
+        return {}, [], False
+
+    collect_digests = AsyncMock(side_effect=collect)
+    monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
+    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=[]))
+    monkeypatch.setattr(statistics, "collect_organization_digests", collect_digests)
+
+    async with asyncio.timeout(5):
+        first = asyncio.create_task(statistics.refresh_organization_digests())
+        await refreshing.wait()
+
+        # e.g. started by another worker
+        await statistics.refresh_organization_digests()
+
+        collect_digests.assert_awaited_once()
+        # renewed as the first refresh makes progress
+        assert fake_leases.renewals == 1
+
+        finish.set()
+        await first
+
+    assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
+
+
+async def test_a_refresh_whose_lease_could_not_be_renewed_releases_it_once_completed(fake_leases, monkeypatch):
+    """
+    A renewal failing, e.g. while MongoDB fails over, must not end the refresh: the lease expires if it can not be
+    renewed anymore, while the organizations still being collected are not left to another refresh.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from pymongo.errors import AutoReconnect
+
+    from otterdog.webapp import statistics
+    from otterdog.webapp.lease import Lease
+
+    class _Installation:
+        def __init__(self, github_id):
+            self.github_id = github_id
+
+    renewal_failed = asyncio.Event()
+    slow_collected = asyncio.Event()
+    all_renewed = asyncio.Event()
+    renewals = 0
+    renew = Lease.renew
+
+    async def flaky_renew(self):
+        nonlocal renewals
+        renewals += 1
+        number = renewals
+        try:
+            # the first renewal comes before collecting, the second one once the fast organization is collected
+            if number == 2:
+                renewal_failed.set()
+                raise AutoReconnect("connection reset by peer")
+            return await renew(self)
+        finally:
+            if number == 3:
+                all_renewed.set()
+
+    async def collect(installation, bot_login):
+        if installation.github_id == "slow":
+            await slow_collected.wait()
+        return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
+
+    installations = [_Installation("fast"), _Installation("slow")]
+    monkeypatch.setattr(Lease, "renew", flaky_renew)
+    monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
+    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=installations))
+    monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
+    monkeypatch.setattr(statistics, "_store_digest", AsyncMock())
+
+    async with asyncio.timeout(5):
+        refresh = asyncio.create_task(statistics.refresh_organization_digests())
+        await renewal_failed.wait()
+        # gives a refresh that would end on the failure the time to release its lease
+        await asyncio.wait([refresh], timeout=0.1)
+
+        slow_collected.set()
+        await all_renewed.wait()
+        (outcome,) = await asyncio.gather(refresh, return_exceptions=True)
+
+    assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
+    assert outcome is None
+
+
+async def test_the_collections_in_progress_are_stopped_once_one_failed(monkeypatch):
+    """They would otherwise go on querying GitHub after the caller reported the failure, e.g. of a statistics job."""
+    import asyncio
+
+    from otterdog.webapp import statistics
+
+    class _Installation:
+        def __init__(self, github_id):
+            self.github_id = github_id
+
+    outcome = {}
+
+    async def collect(installation, bot_login):
+        if installation.github_id == "slow":
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                outcome["slow"] = "cancelled"
+                raise
+        return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
+
+    async def no_store(org_id, digest):
+        return None
+
+    async def progress(processed, total, fetched):
+        # e.g. the state of a job that could not be stored
+        if processed == 1:
+            raise ConnectionError("redis is not available")
+
+    monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
+    monkeypatch.setattr(statistics, "_store_digest", no_store)
+
+    installations = [_Installation("fast"), _Installation("slow")]
+
+    async with asyncio.timeout(5):
+        with pytest.raises(ConnectionError):
+            await statistics.collect_organization_digests(installations, "otterdog", progress, refresh=True)
+
+    assert outcome == {"slow": "cancelled"}
+
+
+@pytest.mark.parametrize("cancellations", [1, 2])
+async def test_a_cancelled_refresh_leaves_no_lease_behind(fake_leases, monkeypatch, cancellations):
+    """
+    Cancelled, e.g. as the webapp shuts down, the refresh cancels the collections in progress, each renewing the lease
+    as it ends, while gather ends with the first of them. Quart then cancels the tasks still running a second time,
+    which ends the refresh before its collections: a renewal completing after the release must not claim the lease.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from otterdog.webapp import statistics
+
+    class _Installation:
+        def __init__(self, github_id):
+            self.github_id = github_id
+
+    slow_renewal = False
+    renewing = asyncio.Event()
+    update_one = fake_leases.update_one
+
+    async def slowly_update_one(query, update, upsert=False):
+        nonlocal slow_renewal
+        if not slow_renewal:
+            return await update_one(query, update, upsert)
+
+        async def late_update_one():
+            await asyncio.sleep(0.2)
+            return await update_one(query, update, upsert)
+
+        slow_renewal = False
+        renewing.set()
+        # as motor, goes on when the coroutine awaiting it is cancelled
+        return await asyncio.shield(late_update_one())
+
+    async def collect(installation, bot_login):
+        nonlocal slow_renewal
+        if installation.github_id == "blocked":
+            await asyncio.Event().wait()
+        # the renewal that follows takes a while
+        slow_renewal = True
+        return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
+
+    installations = [_Installation("blocked"), _Installation("collected")]
+    monkeypatch.setattr(fake_leases, "update_one", slowly_update_one)
+    monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
+    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=installations))
+    monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
+    monkeypatch.setattr(statistics, "_store_digest", AsyncMock())
+
+    async with asyncio.timeout(5):
+        refresh = asyncio.create_task(statistics.refresh_organization_digests())
+        await renewing.wait()
+
+        for _ in range(cancellations):
+            refresh.cancel()
+            await asyncio.sleep(0.01)
+
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+
+        # leaves the time to complete to a renewal that the release did not wait for
+        await asyncio.sleep(0.3)
+
+    assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
+
+
+class _RedisLosingReplies:
+    """
+    Applies the commands of the statistics jobs, but loses the replies of some: the client sends such a command again,
+    and returns the reply of that retry. A claim, a SET NX, then finds the key it set itself, and another worker may
+    claim the key before a deletion is sent again.
+    """
+
+    def __init__(
+        self,
+        values: dict[str, str] | None = None,
+        *,
+        claims_lose_replies: bool = False,
+        claim_while_deleting: str | None = None,
+    ) -> None:
+        self.values = dict(values or {})
+        self.claims_lose_replies = claims_lose_replies
+        self.claim_while_deleting = claim_while_deleting
+
+    async def get(self, key):
+        return self.values.get(key)
+
+    async def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.values:
+            return None
+
+        self.values[key] = value
+        return None if nx and self.claims_lose_replies else True
+
+    async def delete(self, key):
+        self._sent_again(key, lambda: self.values.pop(key, None))
+
+    async def eval(self, script, numkeys, key, value):
+        from otterdog.webapp import statistics
+
+        assert script == statistics._DELETE_IF_UNCHANGED
+
+        def delete_if_unchanged() -> None:
+            if self.values.get(key) == value:
+                del self.values[key]
+
+        self._sent_again(key, delete_if_unchanged)
+
+    def _sent_again(self, key, command) -> None:
+        command()
+        if self.claim_while_deleting is not None:
+            self.values[key] = self.claim_while_deleting
+            command()
+
+
+async def test_a_job_whose_claim_was_sent_again_after_its_reply_was_lost_is_started(monkeypatch):
+    """Rather than reported as running, by nobody, until its key expires."""
+    import json
+    from unittest.mock import Mock
+
+    from otterdog.webapp import statistics
+
+    redis = _RedisLosingReplies(claims_lose_replies=True)
+
+    def start(job, key, *args):
+        redis.values[key] = json.dumps({"status": "done", "result": {}})
+
+    app = Mock(add_background_task=Mock(side_effect=start))
+    monkeypatch.setattr(statistics, "get_redis", lambda: redis)
+    monkeypatch.setattr(statistics, "current_app", app)
+
+    state = await statistics.get_pull_request_activity_job("month", "all", None, None)
+
+    app.add_background_task.assert_called_once()
+    assert state == {"status": "done", "result": {}}
+
+
+async def test_a_job_claimed_by_another_worker_is_not_started_again(monkeypatch):
+    import json
+    from unittest.mock import Mock
+
+    from otterdog.webapp import statistics
+
+    key = statistics._job_key("month", "all", None)
+    running = {"status": "running", "processed": 0, "total": 0, "fetched": 0}
+    redis = _RedisLosingReplies({key: json.dumps({**running, "claim": "of another worker"})})
+
+    app = Mock()
+    monkeypatch.setattr(statistics, "get_redis", lambda: redis)
+    monkeypatch.setattr(statistics, "current_app", app)
+
+    state = await statistics.get_pull_request_activity_job("month", "all", None, None)
+
+    app.add_background_task.assert_not_called()
+    assert state == running
+
+
+async def test_a_terminal_state_is_dropped_without_a_claim_made_meanwhile(monkeypatch):
+    """
+    The deletion of the terminal state of a job was applied but its reply lost, and another worker claimed the key
+    before the client sent the deletion again: that claim must remain, or yet another worker would start the job.
+    """
+    import json
+    from unittest.mock import Mock
+
+    from otterdog.webapp import statistics
+
+    key = statistics._job_key("month", "all", None)
+    failed = {"status": "failed", "error": "rate limit exceeded"}
+    claim = json.dumps({"status": "running", "processed": 0, "total": 0, "fetched": 0, "claim": "of another worker"})
+    redis = _RedisLosingReplies({key: json.dumps(failed)}, claim_while_deleting=claim)
+
+    app = Mock()
+    monkeypatch.setattr(statistics, "get_redis", lambda: redis)
+    monkeypatch.setattr(statistics, "current_app", app)
+
+    state = await statistics.get_pull_request_activity_job("month", "all", None, None)
+
+    assert state == failed
+    app.add_background_task.assert_not_called()
+    assert redis.values.get(key) == claim
