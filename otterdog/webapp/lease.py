@@ -10,20 +10,19 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from otterdog.webapp import mongo
 from otterdog.webapp.db.models import LeaseModel
-from otterdog.webapp.utils import current_utc_time
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
-    from datetime import datetime
+    from typing import Any
 
     from motor.motor_asyncio import AsyncIOMotorCollection
 
@@ -42,8 +41,8 @@ class Lease:
     restarts: another worker could then start the same work while its holder still runs it.
 
     It expires after ttl seconds unless renewed, so that a worker disappearing while holding it does
-    not keep it forever. Each worker compares the expiry to its own clock, a skew of a few seconds
-    between them does not matter.
+    not keep it forever. MongoDB sets and compares the expiry with its own clock, as it executes a claim
+    or a renewal: neither the clocks of the workers nor the time a request took to reach it matter.
     """
 
     def __init__(self, key: str, ttl: int) -> None:
@@ -55,24 +54,35 @@ class Lease:
     async def acquire(self) -> bool:
         loop = asyncio.get_running_loop()
         started = loop.time()
-        now = current_utc_time()
+        # takes over an expired lease or creates a missing one, whose fields are missing and thus compare as
+        # expired, while a lease that another worker holds is left as it is, and one already claimed through
+        # this instance is extended
+        free = {"$or": [{"$lte": ["$expires_at", "$$NOW"]}, {"$eq": ["$token", self._token]}]}
         try:
-            # takes over an expired lease or creates a missing one: the filter does not match a lease that
-            # another worker holds, and the insertion that the upsert then attempts fails on its key, while
-            # a lease already claimed through this instance is matched
-            await _leases().update_one(
-                {"_id": self.key, "$or": [{"expires_at": {"$lte": now}}, {"token": self._token}]},
-                {"$set": {"token": self._token, "expires_at": self._expiry(now)}},
+            lease = await _leases().find_one_and_update(
+                {"_id": self.key},
+                [
+                    {
+                        "$set": {
+                            "token": {"$cond": [free, self._token, "$token"]},
+                            "expires_at": {"$cond": [free, self._expiry(), "$expires_at"]},
+                        }
+                    }
+                ],
                 upsert=True,
+                return_document=ReturnDocument.AFTER,
             )
+            held = lease["token"] == self._token
         except DuplicateKeyError:
-            # created after the filter was evaluated, by another worker, or by a concurrent call through this
-            # instance: the lease is then held all the same
-            if await _leases().find_one({"_id": self.key, "token": self._token}) is None:
-                return False
+            # created meanwhile, by another worker, or by a concurrent call through this instance: the lease
+            # is then held all the same
+            held = await _leases().find_one({"_id": self.key, "token": self._token}) is not None
 
-        # the expiry was set before a claim that took long, e.g. while MongoDB fails over: the lease is given up
-        # if it may expire, and another worker take it over, before it is first renewed
+        if not held:
+            return False
+
+        # the reply to a claim may take long, e.g. while MongoDB fails over: the lease is given up if it may
+        # expire, and another worker take it over, before it is first renewed
         if loop.time() - started >= self.ttl / 3:
             logger.warning("the lease '%s' was claimed too slowly to be held safely, giving it up", self.key)
             await self.release()
@@ -93,9 +103,10 @@ class Lease:
         if self._lost:
             return False
 
+        # renewals may reach MongoDB out of order, none moves the expiry backward
         result = await _leases().update_one(
             {"_id": self.key, "token": self._token},
-            {"$set": {"expires_at": self._expiry(current_utc_time())}},
+            [{"$set": {"expires_at": {"$max": ["$expires_at", self._expiry()]}}}],
         )
         if result.matched_count == 1:
             return True
@@ -123,8 +134,9 @@ class Lease:
             finally:
                 await self.release()
 
-    def _expiry(self, now: datetime) -> datetime:
-        return now + timedelta(seconds=self.ttl)
+    def _expiry(self) -> dict[str, Any]:
+        # evaluated by MongoDB when it executes the update
+        return {"$add": ["$$NOW", self.ttl * 1000]}
 
     async def _keep_renewed(self, done: asyncio.Event) -> None:
         while True:

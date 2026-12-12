@@ -47,10 +47,40 @@ async def test_an_expired_lease_is_taken_over(fake_leases):
     assert fake_leases.documents["key"]["token"] == second._token
 
 
+async def test_the_expiry_of_a_lease_is_set_with_the_clock_of_mongodb(fake_leases):
+    """As MongoDB executes a claim or a renewal, whatever the clock of the worker and the time its request took."""
+    ahead = timedelta(hours=1)
+    fake_leases.now = lambda: current_utc_time() + ahead
+    lease = Lease("key", 300)
+
+    assert await lease.acquire() is True
+    expires_in = fake_leases.documents["key"]["expires_at"] - current_utc_time()
+    assert ahead + timedelta(seconds=299) < expires_in <= ahead + timedelta(seconds=300)
+
+    ahead = timedelta(hours=2)
+    assert await lease.renew() is True
+    expires_in = fake_leases.documents["key"]["expires_at"] - current_utc_time()
+    assert ahead + timedelta(seconds=299) < expires_in <= ahead + timedelta(seconds=300)
+
+    # an expired lease is one for MongoDB
+    assert await Lease("key", 300).acquire() is False
+
+
+async def test_a_renewal_does_not_move_the_expiry_backward(fake_leases):
+    """Renewals sent concurrently, as by the refresh of the pull request statistics, may reach MongoDB out of order."""
+    lease = Lease("key", 300)
+    await lease.acquire()
+    later = current_utc_time() + timedelta(hours=1)
+    fake_leases.documents["key"]["expires_at"] = later
+
+    assert await lease.renew() is True
+    assert fake_leases.documents["key"]["expires_at"] == later
+
+
 async def test_a_lease_claimed_too_slowly_is_given_up(fake_leases):
     """
-    Its expiry was set before the claim, e.g. delayed while MongoDB fails over: it may expire, and another worker
-    take it over, before its holder first renews it.
+    The reply to its claim took long, e.g. while MongoDB fails over: it may expire, and another worker take it over,
+    before its holder first renews it.
     """
     slow = Lease("key", 0.3)
     other = Lease("key", 300)
