@@ -857,7 +857,7 @@ class _RedisLosingReplies:
     """
     Applies the commands of the statistics jobs, but loses the replies of some: the client sends such a command again,
     and returns the reply of that retry. A claim, a SET NX, then finds the key it set itself, and another worker may
-    claim the key before a deletion is sent again.
+    claim the key before a deletion or a state is sent again.
     """
 
     def __init__(
@@ -865,11 +865,11 @@ class _RedisLosingReplies:
         values: dict[str, str] | None = None,
         *,
         claims_lose_replies: bool = False,
-        claim_while_deleting: str | None = None,
+        claim_before_sent_again: str | None = None,
     ) -> None:
         self.values = dict(values or {})
         self.claims_lose_replies = claims_lose_replies
-        self.claim_while_deleting = claim_while_deleting
+        self.claim_before_sent_again = claim_before_sent_again
 
     async def get(self, key):
         return self.values.get(key)
@@ -884,21 +884,31 @@ class _RedisLosingReplies:
     async def delete(self, key):
         self._sent_again(key, lambda: self.values.pop(key, None))
 
-    async def eval(self, script, numkeys, key, value):
+    async def eval(self, script, numkeys, key, *args):
+        import json
+
         from otterdog.webapp import statistics
 
-        assert script == statistics._DELETE_IF_UNCHANGED
-
         def delete_if_unchanged() -> None:
+            (value,) = args
             if self.values.get(key) == value:
                 del self.values[key]
 
-        self._sent_again(key, delete_if_unchanged)
+        def set_unless_claimed_by_another() -> None:
+            claim, value, _ = args
+            if key not in self.values or json.loads(self.values[key]).get("claim") == claim:
+                self.values[key] = value
+
+        commands = {
+            statistics._DELETE_IF_UNCHANGED: delete_if_unchanged,
+            statistics._SET_UNLESS_CLAIMED_BY_ANOTHER: set_unless_claimed_by_another,
+        }
+        self._sent_again(key, commands[script])
 
     def _sent_again(self, key, command) -> None:
         command()
-        if self.claim_while_deleting is not None:
-            self.values[key] = self.claim_while_deleting
+        if self.claim_before_sent_again is not None:
+            self.values[key] = self.claim_before_sent_again
             command()
 
 
@@ -911,8 +921,8 @@ async def test_a_job_whose_claim_was_sent_again_after_its_reply_was_lost_is_star
 
     redis = _RedisLosingReplies(claims_lose_replies=True)
 
-    def start(job, key, *args):
-        redis.values[key] = json.dumps({"status": "done", "result": {}})
+    def start(job, key, claim, *args):
+        redis.values[key] = json.dumps({"status": "done", "result": {}, "claim": claim})
 
     app = Mock(add_background_task=Mock(side_effect=start))
     monkeypatch.setattr(statistics, "get_redis", lambda: redis)
@@ -957,7 +967,7 @@ async def test_a_terminal_state_is_dropped_without_a_claim_made_meanwhile(monkey
     key = statistics._job_key("month", "all", None)
     failed = {"status": "failed", "error": "rate limit exceeded"}
     claim = json.dumps({"status": "running", "processed": 0, "total": 0, "fetched": 0, "claim": "of another worker"})
-    redis = _RedisLosingReplies({key: json.dumps(failed)}, claim_while_deleting=claim)
+    redis = _RedisLosingReplies({key: json.dumps(failed)}, claim_before_sent_again=claim)
 
     app = Mock()
     monkeypatch.setattr(statistics, "get_redis", lambda: redis)
@@ -968,3 +978,52 @@ async def test_a_terminal_state_is_dropped_without_a_claim_made_meanwhile(monkey
     assert state == failed
     app.add_background_task.assert_not_called()
     assert redis.values.get(key) == claim
+
+
+async def test_a_state_sent_again_does_not_overwrite_a_claim_made_meanwhile(monkeypatch):
+    """
+    The terminal state of a job was stored but its reply lost, a request read and dropped that state, and another
+    worker claimed the key before the client sent the state again: that claim must remain, or yet another worker
+    would start the job.
+    """
+    import json
+    from unittest.mock import AsyncMock
+
+    from otterdog.webapp import statistics
+
+    key = statistics._job_key("month", "all", None)
+    claim = json.dumps({"status": "running", "processed": 0, "total": 0, "fetched": 0, "claim": "of another worker"})
+    redis = _RedisLosingReplies(claim_before_sent_again=claim)
+
+    failure = AsyncMock(side_effect=RuntimeError("rate limit exceeded"))
+    monkeypatch.setattr(statistics, "get_redis", lambda: redis)
+    monkeypatch.setattr(statistics, "get_pull_request_activity", failure)
+
+    await statistics._run_pull_request_activity_job(key, "of this worker", "month", "all", None, None)
+
+    assert redis.values.get(key) == claim
+
+
+async def test_the_claim_of_a_job_is_kept_in_its_states_but_not_returned(monkeypatch):
+    import json
+    from unittest.mock import AsyncMock, Mock
+
+    from otterdog.webapp import statistics
+
+    key = statistics._job_key("month", "all", None)
+    redis = _RedisLosingReplies()
+
+    app = Mock()
+    failure = AsyncMock(side_effect=RuntimeError("rate limit exceeded"))
+    monkeypatch.setattr(statistics, "get_redis", lambda: redis)
+    monkeypatch.setattr(statistics, "current_app", app)
+    monkeypatch.setattr(statistics, "get_pull_request_activity", failure)
+
+    await statistics._run_pull_request_activity_job(key, "of this worker", "month", "all", None, None)
+
+    failed = {"status": "failed", "error": "rate limit exceeded"}
+    assert json.loads(redis.values[key]) == {**failed, "claim": "of this worker"}
+
+    assert await statistics.get_pull_request_activity_job("month", "all", None, None) == failed
+    app.add_background_task.assert_not_called()
+    assert key not in redis.values

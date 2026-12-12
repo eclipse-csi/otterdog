@@ -97,6 +97,15 @@ _REFRESH_LOCK_TTL = 300
 # when its reply was lost, an unconditional deletion could then drop the claim that another worker made meanwhile
 _DELETE_IF_UNCHANGED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end"
 
+# stores a state of a job unless another worker claimed its key meanwhile: the client sends a command again when
+# its reply was lost, which could happen after the terminal state it stored was read and dropped, and the key
+# claimed again
+_SET_UNLESS_CLAIMED_BY_ANOTHER = (
+    "local current = redis.call('get', KEYS[1]) "
+    "if current and cjson.decode(current)['claim'] ~= ARGV[1] then return 0 end "
+    "redis.call('set', KEYS[1], ARGV[2], 'EX', ARGV[3]) return 1"
+)
+
 _APP_BOT_LOGIN: str | None = None
 _APP_BOT_LOGIN_LOCK = asyncio.Lock()
 
@@ -966,6 +975,7 @@ def _view_key(interval: str, time_range: str, org_id: str | None) -> str:
 
 async def _run_pull_request_activity_job(
     key: str,
+    claim: str,
     interval: str,
     time_range: str,
     since: datetime | None,
@@ -974,7 +984,8 @@ async def _run_pull_request_activity_job(
     redis = get_redis()
 
     async def store(state: dict[str, Any]) -> None:
-        await redis.set(key, json.dumps(state), ex=_JOB_TTL_IN_SECONDS)
+        value = json.dumps({**state, "claim": claim})
+        await redis.eval(_SET_UNLESS_CLAIMED_BY_ANOTHER, 1, key, claim, value, _JOB_TTL_IN_SECONDS)
 
     async def progress(processed: int, total: int, fetched: int) -> None:
         await store({"status": "running", "processed": processed, "total": total, "fetched": fetched})
@@ -1011,6 +1022,7 @@ async def _wait_for_job(key: str) -> dict[str, Any] | None:
             return None
 
         state = json.loads(value)
+        state.pop("claim", None)
         if state.get("status") in ("done", "failed"):
             await redis.eval(_DELETE_IF_UNCHANGED, 1, key, value)
             return state
@@ -1039,8 +1051,9 @@ async def get_pull_request_activity_job(
     key = _job_key(interval, time_range, org_id)
     initial_state = {"status": "running", "processed": 0, "total": 0, "fetched": 0}
 
-    # claiming the key atomically makes sure that only one worker starts the collection, its token tells a claim
-    # that the client sent again after losing its reply, which then finds the key already set, from another one
+    # claiming the key atomically makes sure that only one worker starts the collection, its token, kept in every
+    # state of the job, tells a claim that the client sent again after losing its reply, which then finds the key
+    # already set, from another one
     token = uuid4().hex
     claimed = await redis.set(key, json.dumps({**initial_state, "claim": token}), nx=True, ex=_JOB_TTL_IN_SECONDS)
 
@@ -1052,7 +1065,7 @@ async def get_pull_request_activity_job(
 
     if claimed:
         logger.info("collecting pull request statistics for key '%s'", key)
-        current_app.add_background_task(_run_pull_request_activity_job, key, interval, time_range, since, org_id)
+        current_app.add_background_task(_run_pull_request_activity_job, key, token, interval, time_range, since, org_id)
 
         # when every digest is cached the whole job takes milliseconds, waiting for it here saves
         # the client a further round trip and the page appears at once
