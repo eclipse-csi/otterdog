@@ -191,29 +191,21 @@ async def test_a_held_lease_cancelled_twice_is_released(fake_leases):
     assert "key" not in fake_leases.documents
 
 
-async def test_a_held_lease_cancelled_while_its_block_completes_is_released(fake_leases):
+async def test_a_held_lease_does_not_wait_for_a_renewal_left_unanswered(fake_leases):
+    """MongoDB may never answer a renewal: the work that completed meanwhile still ends, and releases its lease."""
     lease = Lease("key", 300)
     await lease.acquire()
     renewing = asyncio.Event()
 
     async def renew() -> bool:
         renewing.set()
-        await asyncio.sleep(0.2)
+        await asyncio.Event().wait()
         return True
 
-    async def hold() -> None:
-        with mock.patch.object(lease, "renew", renew), mock.patch.object(lease, "ttl", 0.03):
+    with mock.patch.object(lease, "renew", renew), mock.patch.object(lease, "ttl", 0.03):
+        async with asyncio.timeout(2):
             async with lease.held():
                 await renewing.wait()
-
-    holder = asyncio.create_task(hold())
-    await renewing.wait()
-    await asyncio.sleep(0.01)
-    # the block completed, held() waits for the renewal in progress
-    holder.cancel()
-
-    with pytest.raises(asyncio.CancelledError):
-        await holder
 
     assert "key" not in fake_leases.documents
 

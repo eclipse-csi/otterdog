@@ -122,29 +122,26 @@ class Lease:
     @asynccontextmanager
     async def held(self) -> AsyncIterator[None]:
         """Keeps the acquired lease renewed while the block runs, and releases it afterward."""
-        done = asyncio.Event()
-        renewal = asyncio.create_task(self._keep_renewed(done))
+        renewal = asyncio.create_task(self._keep_renewed())
         try:
             yield
         finally:
-            # the lease is released even if cancelled meanwhile, e.g. as the webapp shuts down
-            done.set()
+            # a renewal in progress is not waited for, as MongoDB may never answer it: completing late, it
+            # does not claim the lease again
+            renewal.cancel()
             try:
-                await renewal
+                await asyncio.wait([renewal])
             finally:
+                # the lease is released even if cancelled meanwhile, e.g. as the webapp shuts down
                 await self.release()
 
     def _expiry(self) -> dict[str, Any]:
         # evaluated by MongoDB when it executes the update
         return {"$add": ["$$NOW", self.ttl * 1000]}
 
-    async def _keep_renewed(self, done: asyncio.Event) -> None:
+    async def _keep_renewed(self) -> None:
         while True:
-            try:
-                await asyncio.wait_for(done.wait(), timeout=self.ttl / 3)
-                return
-            except TimeoutError:
-                pass
+            await asyncio.sleep(self.ttl / 3)
 
             try:
                 if not await self.renew():
