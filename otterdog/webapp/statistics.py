@@ -544,7 +544,9 @@ async def collect_organization_digests(
         # gather does not wait for the other collections once one failed or was cancelled: they are stopped and
         # waited for, so that none goes on once the caller moved on, e.g. released the lease of a refresh
         for task in tasks:
-            task.cancel()
+            # one that gather already cancelled, along with the caller, is left to complete its cleanup
+            if not task.cancelling():
+                task.cancel()
         await asyncio.wait(tasks)
         raise
 

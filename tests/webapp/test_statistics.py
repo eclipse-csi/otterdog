@@ -787,6 +787,49 @@ async def test_the_collections_in_progress_are_stopped_once_one_failed(monkeypat
     assert outcome == {"slow": "cancelled"}
 
 
+async def test_the_collections_of_a_cancelled_caller_complete_their_cleanup(monkeypatch):
+    """
+    gather cancels every collection along with the caller, and ends with the first of them: cancelling the others
+    once more would interrupt what they do to end, e.g. closing the client of the GraphQL API.
+    """
+    import asyncio
+
+    from otterdog.webapp import statistics
+
+    class _Installation:
+        def __init__(self, github_id):
+            self.github_id = github_id
+
+    collecting = asyncio.Event()
+    cleaned_up = []
+
+    async def collect(installation, bot_login):
+        try:
+            if installation.github_id == "slow":
+                collecting.set()
+            await asyncio.Event().wait()
+        finally:
+            if installation.github_id == "slow":
+                # as closing a client, takes more than one step of the event loop
+                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.05)
+            cleaned_up.append(installation.github_id)
+
+    monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
+
+    installations = [_Installation("fast"), _Installation("slow")]
+
+    async with asyncio.timeout(5):
+        caller = asyncio.create_task(statistics.collect_organization_digests(installations, "otterdog", refresh=True))
+        await collecting.wait()
+        caller.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+    assert sorted(cleaned_up) == ["fast", "slow"]
+
+
 @pytest.mark.parametrize("cancellations", [1, 2])
 async def test_a_cancelled_refresh_leaves_no_lease_behind(fake_leases, monkeypatch, cancellations):
     """
