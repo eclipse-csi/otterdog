@@ -24,6 +24,7 @@ from otterdog.utils import (
     format_date_for_csv,
     is_different_ignoring_order,
     is_ghsa_repo,
+    jsonnet_evaluate_file,
     jsonnet_evaluate_snippet,
     parse_template_url,
     patch_to_other,
@@ -199,6 +200,25 @@ def test_jsonnet_import_callback_resolves_symlinks(tmp_path: Path):
     # outside the root is rejected
     with pytest.raises(RuntimeError, match="not allowed"):
         callback("", str(link))
+
+
+def test_jsonnet_import_callback_rejects_traversal_out_of_the_packaged_defaults(tmp_path: Path):
+    callback = _make_jsonnet_import_callback(str(tmp_path))
+    with pytest.raises(RuntimeError, match="not allowed"):
+        callback(str(tmp_path), "otterdog/resources/defaults/../../utils.py")
+
+
+@pytest.mark.parametrize("restricted", [False, True], ids=["cli", "webapp"])
+def test_evaluate_file_imports_packaged_defaults(tmp_path: Path, restricted: bool):
+    config = tmp_path / "example.jsonnet"
+    config.write_text(
+        "local orgs = import 'otterdog/resources/defaults/otterdog-defaults.libsonnet';\n"
+        "{ repo: orgs.newRepo('example').name }\n"
+    )
+
+    assert jsonnet_evaluate_file(str(config), import_base_dir=str(tmp_path) if restricted else None) == {
+        "repo": "example"
+    }
 
 
 def test_evaluate_with_restrict_import(tmp_path: Path):
