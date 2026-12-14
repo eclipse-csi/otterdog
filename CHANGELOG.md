@@ -5,6 +5,10 @@ also list every pull request with its author, dependency updates included.
 
 ## [Unreleased]
 
+### Fixed
+
+ - fix(web): explain how to retry PR validation when a server error prevents Otterdog from setting the pending commit status.
+
 ## [1.9.0] - 30/11/2026
 
 ### Added

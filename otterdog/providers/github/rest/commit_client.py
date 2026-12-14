@@ -17,6 +17,15 @@ from . import RestApi, RestClient
 _logger = get_logger(__name__)
 
 
+class CommitStatusError(RuntimeError):
+    """GitHub returned an unexpected response when writing a commit status."""
+
+    def __init__(self, state: str, http_status: int, message: str) -> None:
+        super().__init__(message)
+        self.state = state
+        self.http_status = http_status
+
+
 class CommitClient(RestClient):
     def __init__(self, rest_api: RestApi):
         super().__init__(rest_api)
@@ -87,6 +96,8 @@ class CommitClient(RestClient):
         )
 
         if status != 201:
-            raise RuntimeError(f"failed creating commit status for '{org_id}/{repo_name}/{sha}'\n{status}: {body}")
+            raise CommitStatusError(
+                state, status, f"failed creating commit status for '{org_id}/{repo_name}/{sha}'\n{status}: {body}"
+            )
 
         _logger.debug("created commit status for sha '%s' in repo '%s/%s'", sha, org_id, repo_name)
