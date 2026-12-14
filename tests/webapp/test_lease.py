@@ -93,6 +93,58 @@ async def test_a_lease_claimed_too_slowly_is_given_up(fake_leases):
     assert await other.acquire() is True
 
 
+async def test_a_claim_left_unanswered_is_given_up(fake_leases, monkeypatch):
+    """MongoDB may never answer: the work that claims the lease, e.g. the request of a check, would never end."""
+
+    async def never_answered(query, update, upsert=False, return_document=False):
+        await asyncio.Event().wait()
+
+    lease = Lease("key", 0.3)
+    monkeypatch.setattr(fake_leases, "find_one_and_update", never_answered)
+
+    claim = asyncio.create_task(lease.acquire())
+    done, _ = await asyncio.wait([claim], timeout=2)
+    claim.cancel()
+
+    assert done == {claim}
+    assert claim.result() is False
+
+
+async def test_the_operations_are_bounded_by_pymongo(fake_leases):
+    """
+    Their timeout also ends the operation in the thread in which motor runs it, which would otherwise remain blocked,
+    and reports it with an error of its own.
+    """
+    import pymongo
+    from pymongo.errors import NetworkTimeout
+
+    from otterdog.webapp import lease as lease_module
+
+    lease = Lease("key", 300)
+
+    with mock.patch.object(pymongo, "timeout", wraps=pymongo.timeout) as timeout:
+        assert await lease.acquire() is True
+        assert await lease.renew() is True
+        await lease.release()
+
+    assert timeout.call_args_list == [mock.call(lease_module._TIMEOUT_IN_SECONDS)] * 3
+
+    async def timed_out(*args, **kwargs):
+        raise NetworkTimeout("timed out")
+
+    await lease.acquire()
+    with (
+        mock.patch.object(fake_leases, "find_one_and_update", timed_out),
+        mock.patch.object(fake_leases, "update_one", timed_out),
+        mock.patch.object(fake_leases, "delete_one", timed_out),
+    ):
+        assert await Lease("other", 300).acquire() is False
+        with pytest.raises(TimeoutError):
+            await lease.renew()
+        # left to expire
+        await lease.release()
+
+
 async def test_a_lease_is_only_renewed_and_released_by_its_holder(fake_leases):
     """The lease of a stalled holder may have expired and been taken over meanwhile."""
     stalled = Lease("key", 300)

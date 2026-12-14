@@ -14,8 +14,9 @@ from logging import getLogger
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+import pymongo
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from otterdog.webapp import mongo
 from otterdog.webapp.db.models import LeaseModel
@@ -28,8 +29,8 @@ if TYPE_CHECKING:
 
 logger = getLogger(__name__)
 
-# MongoDB may never answer a renewal or a release, which then gives up rather than hold back the work that waits
-# for it
+# MongoDB may never answer a claim, a renewal or a release, which then gives up rather than hold back the work
+# that waits for it
 _TIMEOUT_IN_SECONDS = 10.0
 
 
@@ -56,40 +57,39 @@ class Lease:
         self._lost = False
 
     async def acquire(self) -> bool:
-        loop = asyncio.get_running_loop()
-        started = loop.time()
         # takes over an expired lease or creates a missing one, whose fields are missing and thus compare as
         # expired, while a lease that another worker holds is left as it is, and one already claimed through
         # this instance is extended
         free = {"$or": [{"$lte": ["$expires_at", "$$NOW"]}, {"$eq": ["$token", self._token]}]}
         try:
-            lease = await _leases().find_one_and_update(
-                {"_id": self.key},
-                [
-                    {
-                        "$set": {
-                            "token": {"$cond": [free, self._token, "$token"]},
-                            "expires_at": {"$cond": [free, self._expiry(), "$expires_at"]},
-                        }
-                    }
-                ],
-                upsert=True,
-                return_document=ReturnDocument.AFTER,
-            )
-            held = lease["token"] == self._token
-        except DuplicateKeyError:
-            # created meanwhile, by another worker, or by a concurrent call through this instance: the lease
-            # is then held all the same
-            held = await _leases().find_one({"_id": self.key, "token": self._token}) is not None
-
-        if not held:
-            return False
-
-        # the reply to a claim may take long, e.g. while MongoDB fails over: the lease is given up if it may
-        # expire, and another worker take it over, before it is first renewed
-        if loop.time() - started >= self.ttl / 3:
+            async with self._deadline():
+                try:
+                    lease = await _leases().find_one_and_update(
+                        {"_id": self.key},
+                        [
+                            {
+                                "$set": {
+                                    "token": {"$cond": [free, self._token, "$token"]},
+                                    "expires_at": {"$cond": [free, self._expiry(), "$expires_at"]},
+                                }
+                            }
+                        ],
+                        upsert=True,
+                        return_document=ReturnDocument.AFTER,
+                    )
+                    held = lease["token"] == self._token
+                except DuplicateKeyError:
+                    # created meanwhile, by another worker, or by a concurrent call through this instance: the lease
+                    # is then held all the same
+                    held = await _leases().find_one({"_id": self.key, "token": self._token}) is not None
+        except TimeoutError:
+            # the reply to a claim may take long, e.g. while MongoDB fails over: the lease is given up, as it may
+            # expire, and another worker take it over, before it is first renewed
             logger.warning("the lease '%s' was claimed too slowly to be held safely, giving it up", self.key)
             await self.release()
+            return False
+
+        if not held:
             return False
 
         self._lost = False
@@ -108,7 +108,7 @@ class Lease:
             return False
 
         # renewals may reach MongoDB out of order, none moves the expiry backward
-        async with self._timeout():
+        async with self._deadline():
             result = await _leases().update_one(
                 {"_id": self.key, "token": self._token},
                 [{"$set": {"expires_at": {"$max": ["$expires_at", self._expiry()]}}}],
@@ -122,7 +122,7 @@ class Lease:
 
     async def release(self) -> None:
         try:
-            async with self._timeout():
+            async with self._deadline():
                 # a lease that has been taken over is left to its new holder
                 await _leases().delete_one({"_id": self.key, "token": self._token})
         except TimeoutError:
@@ -145,8 +145,20 @@ class Lease:
                 # the lease is released even if cancelled meanwhile, e.g. as the webapp shuts down
                 await self.release()
 
-    def _timeout(self) -> asyncio.Timeout:
-        return asyncio.timeout(min(_TIMEOUT_IN_SECONDS, self.ttl / 3))
+    @asynccontextmanager
+    async def _deadline(self) -> AsyncIterator[None]:
+        """Fails with a TimeoutError the operations of the block that MongoDB does not answer in time."""
+        seconds = min(_TIMEOUT_IN_SECONDS, self.ttl / 3)
+        try:
+            # motor runs an operation in a thread of a pool shared by the whole webapp: the timeout of pymongo ends
+            # the operation itself, whereas the one of asyncio only ends the wait for it, leaving its thread blocked
+            with pymongo.timeout(seconds):
+                async with asyncio.timeout(seconds):
+                    yield
+        except PyMongoError as ex:
+            if not ex.timeout:
+                raise
+            raise TimeoutError(f"no answer of MongoDB within {seconds}s") from ex
 
     def _expiry(self) -> dict[str, Any]:
         # evaluated by MongoDB when it executes the update
