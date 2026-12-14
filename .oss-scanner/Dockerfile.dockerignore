@@ -1,0 +1,35 @@
+# Used instead of the repository's .dockerignore when BuildKit builds .oss-scanner/Dockerfile.
+# The scanner needs the whole checkout, tests included: only leave out local secrets, local configuration and host
+# build output, as listed in .gitignore.
+
+# secrets and local configuration (AGENTS.md); .git/config may hold credentials in remote URLs
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+otterdog.json
+**/values*.yaml
+dev/.dev-values-ngrok-host.yaml
+orgs/
+.git/config
+
+# local data and host build output
+data
+approot
+.coverage
+htmlcov
+.pytest_cache
+.poetry
+.cache
+.tox
+dist
+site
+.docs-site
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.py[cod]
+**/*.swp
+otterdog/webapp/static/assets/bundled
+otterdog/webapp/static/assets/vendor
+otterdog/webapp/static/assets/manifest.json
