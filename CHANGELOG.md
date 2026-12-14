@@ -5,6 +5,10 @@ also list every pull request with its author, dependency updates included.
 
 ## [Unreleased]
 
+### Added
+
+ - feat(jsonnet): resolve imports of the defaults packaged with otterdog and open shared Playground snippets that use those imports ([#825](https://github.com/eclipse-csi/otterdog/issues/825)).
+
 ## [1.9.0] - 30/11/2026
 
 ### Added
