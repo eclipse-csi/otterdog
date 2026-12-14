@@ -38,6 +38,14 @@ _OTTERDOG_CONFIG_LOCK = asyncio.Lock()
 
 _CREATE_INSTALLATION_TOKEN_LOCK = asyncio.Lock()
 
+# caches a configuration unless a more recent one is: the client sends a command again when its reply was lost,
+# which could then overwrite the configuration that another worker cached meanwhile
+_CACHE_CONFIG_UNLESS_NEWER = (
+    "local current = redis.call('hget', KEYS[1], 'created_at') "
+    "if current and current > ARGV[2] then return 0 end "
+    "redis.call('hset', KEYS[1], 'configuration', ARGV[1], 'created_at', ARGV[2]) return 1"
+)
+
 _GLOBAL_POLICIES: list[Policy] | None = None
 _GLOBAL_BLUEPRINTS: list[Blueprint] | None = None
 
@@ -180,12 +188,12 @@ async def refresh_otterdog_config(sha: str | None = None) -> OtterdogConfig:
     _OTTERDOG_CONFIG = config
     _OTTERDOG_CONFIG_RETRIEVED_AT = created_at
 
-    await redis.hset(
+    await redis.eval(
+        _CACHE_CONFIG_UNLESS_NEWER,
+        1,
         f"config:{config_url}",
-        mapping={
-            "configuration": json.dumps(config.configuration),
-            "created_at": created_at.isoformat(),
-        },
+        json.dumps(config.configuration),
+        created_at.isoformat(),
     )
 
     return config
