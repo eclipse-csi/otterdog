@@ -7,7 +7,7 @@ also list every pull request with its author, dependency updates included.
 
 ### Fixed
 
- - fix(web): explain how to retry PR validation when a server error prevents Otterdog from setting the pending commit status.
+ - fix(web): explain how to retry PR validation when a server error prevents Otterdog from setting the pending commit status. ([#987](https://github.com/eclipse-csi/otterdog/pull/987))
 
 ## [1.9.0] - 30/11/2026
 
