@@ -266,6 +266,8 @@ Push your branch, open the pull request against `main`.
     ---
 
     **Copy link** shares your changes, e.g. to discuss them, and **Propose on GitHub** turns them into a pull request.
+    A shared snippet can import `otterdog/resources/defaults/otterdog-defaults.libsonnet`. The Playground uses the
+    selected template for the snippet when it has a matching library.
 
 </div>
 
