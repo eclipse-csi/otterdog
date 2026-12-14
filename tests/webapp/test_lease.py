@@ -103,6 +103,7 @@ async def test_a_claim_executed_after_it_was_given_up_does_not_hold_the_lease_fo
     monkeypatch.setattr(lease_module, "_TIMEOUT_IN_SECONDS", 0.05)
     given_up = Lease("key", 300)
     other = Lease("key", 300)
+    token = given_up._token
     fake_leases.upsert_delay = 0.1
 
     assert await given_up.acquire() is False
@@ -110,7 +111,7 @@ async def test_a_claim_executed_after_it_was_given_up_does_not_hold_the_lease_fo
 
     # the claim is executed all the same
     await asyncio.sleep(0.1)
-    assert fake_leases.documents["key"]["token"] == given_up._token
+    assert fake_leases.documents["key"]["token"] == token
     assert fake_leases.documents["key"]["expires_at"] - current_utc_time() < timedelta(seconds=1)
 
     fake_leases.upsert_delay = 0
@@ -119,8 +120,44 @@ async def test_a_claim_executed_after_it_was_given_up_does_not_hold_the_lease_fo
     assert fake_leases.documents["key"]["expires_at"] - current_utc_time() > timedelta(seconds=299)
 
     # nor does its confirmation, executed late as well, extend a claim that expired
+    given_up._token = token
     assert await given_up._confirm() is False
     assert fake_leases.documents["key"]["token"] == other._token
+
+
+async def test_the_release_of_a_claim_given_up_does_not_drop_the_lease_claimed_again(fake_leases, monkeypatch):
+    """
+    MongoDB may execute late the release that follows a claim given up, as the claim itself: a caller that claims
+    the lease again through the same instance, as an update of the auto-merge status does, must keep it.
+    """
+    from otterdog.webapp import lease as lease_module
+
+    monkeypatch.setattr(lease_module, "_TIMEOUT_IN_SECONDS", 0.05)
+    lease = Lease("key", 300)
+    find_one_and_update = fake_leases.find_one_and_update
+    delete_one = fake_leases.delete_one
+
+    async def never_answered(query, update, upsert=False, return_document=False):
+        await asyncio.Event().wait()
+
+    async def executed_late(query):
+        async def delete() -> None:
+            await asyncio.sleep(0.15)
+            await delete_one(query)
+
+        await asyncio.shield(delete())
+
+    monkeypatch.setattr(fake_leases, "find_one_and_update", never_answered)
+    monkeypatch.setattr(fake_leases, "delete_one", executed_late)
+    assert await lease.acquire() is False
+
+    monkeypatch.setattr(fake_leases, "find_one_and_update", find_one_and_update)
+    assert await lease.acquire() is True
+
+    # the release of the first claim is executed
+    await asyncio.sleep(0.2)
+    assert "key" in fake_leases.documents
+    assert await lease.renew() is True
 
 
 async def test_a_claim_left_unanswered_is_given_up(fake_leases, monkeypatch):

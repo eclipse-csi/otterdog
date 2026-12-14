@@ -145,6 +145,10 @@ class Lease:
         except TimeoutError:
             # the work it protected is done, and does not wait any longer
             logger.warning("could not release the lease '%s', which is left to expire", self.key)
+        finally:
+            # MongoDB may still execute this release, or the claim it gives up, later: neither applies to the lease
+            # claimed again through this instance, e.g. by a caller that retries
+            self._token = uuid4().hex
 
     @asynccontextmanager
     async def held(self) -> AsyncIterator[None]:
