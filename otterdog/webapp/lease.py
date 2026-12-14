@@ -28,6 +28,9 @@ if TYPE_CHECKING:
 
 logger = getLogger(__name__)
 
+# MongoDB may never answer a renewal, which then fails rather than hold back the work that waits for it
+_RENEWAL_TIMEOUT_IN_SECONDS = 10.0
+
 
 def _leases() -> AsyncIOMotorCollection:
     return mongo.odm.get_collection(LeaseModel)
@@ -93,7 +96,7 @@ class Lease:
 
     async def renew(self) -> bool:
         """
-        Extends the lease, and returns whether it is still held.
+        Extends the lease, and returns whether it is still held. Fails with a TimeoutError if MongoDB does not answer.
 
         A lease that MongoDB removed once expired is lost for good, as one that another worker took over, while
         the work it protects goes on: a renewal never claims a lease, as one completing late, e.g. after a
@@ -104,10 +107,11 @@ class Lease:
             return False
 
         # renewals may reach MongoDB out of order, none moves the expiry backward
-        result = await _leases().update_one(
-            {"_id": self.key, "token": self._token},
-            [{"$set": {"expires_at": {"$max": ["$expires_at", self._expiry()]}}}],
-        )
+        async with asyncio.timeout(min(_RENEWAL_TIMEOUT_IN_SECONDS, self.ttl / 3)):
+            result = await _leases().update_one(
+                {"_id": self.key, "token": self._token},
+                [{"$set": {"expires_at": {"$max": ["$expires_at", self._expiry()]}}}],
+            )
         if result.matched_count == 1:
             return True
 

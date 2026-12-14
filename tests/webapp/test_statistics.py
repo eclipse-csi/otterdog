@@ -787,6 +787,39 @@ async def test_the_collections_in_progress_are_stopped_once_one_failed(monkeypat
     assert outcome == {"slow": "cancelled"}
 
 
+async def test_a_refresh_whose_renewals_are_left_unanswered_completes(fake_leases, monkeypatch):
+    """MongoDB may never answer a renewal: the refresh goes on without it, and ends."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from otterdog.webapp import lease, statistics
+
+    class _Installation:
+        github_id = "org"
+
+    async def never_answered(query, update, upsert=False):
+        await asyncio.Event().wait()
+
+    async def collect(installation, bot_login):
+        return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
+
+    store_digest = AsyncMock()
+    monkeypatch.setattr(lease, "_RENEWAL_TIMEOUT_IN_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(fake_leases, "update_one", never_answered)
+    monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
+    monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=[_Installation()]))
+    monkeypatch.setattr(statistics, "_collect_organization_digest", collect)
+    monkeypatch.setattr(statistics, "_store_digest", store_digest)
+
+    refresh = asyncio.create_task(statistics.refresh_organization_digests())
+    done, _ = await asyncio.wait([refresh], timeout=2)
+    refresh.cancel()
+
+    assert done == {refresh}
+    store_digest.assert_awaited_once()
+    assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
+
+
 async def test_the_collections_of_a_cancelled_caller_complete_their_cleanup(monkeypatch):
     """
     gather cancels every collection along with the caller, and ends with the first of them: cancelling the others

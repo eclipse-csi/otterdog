@@ -128,6 +128,24 @@ async def test_a_renewal_after_the_release_does_not_claim_the_lease_again(fake_l
     assert "key" not in fake_leases.documents
 
 
+async def test_a_renewal_left_unanswered_fails(fake_leases, monkeypatch):
+    """MongoDB may never answer: the work that renews its lease as it progresses would otherwise never end."""
+
+    async def never_answered(query, update, upsert=False):
+        await asyncio.Event().wait()
+
+    lease = Lease("key", 0.3)
+    await lease.acquire()
+    monkeypatch.setattr(fake_leases, "update_one", never_answered)
+
+    renewal = asyncio.create_task(lease.renew())
+    done, _ = await asyncio.wait([renewal], timeout=2)
+    renewal.cancel()
+
+    assert done == {renewal}
+    assert isinstance(renewal.exception(), TimeoutError)
+
+
 async def test_a_held_lease_is_renewed_and_released_afterward(fake_leases):
     lease = Lease("key", 1)
     await lease.acquire()
