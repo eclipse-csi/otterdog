@@ -7,6 +7,7 @@
 #  *******************************************************************************
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -21,6 +22,8 @@ from otterdog.webapp.webhook import (  # isort: skip
     ValidatePullRequestTask,
 )
 from otterdog.providers.github.exception import GitHubException
+from otterdog.providers.github.rest.commit_client import CommitClient
+from otterdog.providers.github.stats import RequestStatistics
 from otterdog.webapp.db.models import PullRequestId, PullRequestModel, PullRequestStatus
 from otterdog.webapp.tasks.auto_merge_comment import AutoMergeCommentTask
 from otterdog.webapp.tasks.validate_pull_request import ValidationResult
@@ -338,6 +341,36 @@ async def test_failed_validation_keeps_the_status_of_the_previous_one(github):
 
     # the stored result still allows /otterdog merge
     assert _shows_ready_to_merge(github)
+
+
+@pytest.mark.parametrize("report_status", [201, 503], ids=["report-posted", "report-also-fails"])
+async def test_validation_reports_a_server_error_while_setting_pending(github, monkeypatch, report_status):
+    response_body = "ghproxy timed out after 30s"
+    request_raw = AsyncMock(side_effect=[(503, response_body), (report_status, "")])
+    github.rest_api.commit = CommitClient(SimpleNamespace(requester=SimpleNamespace(request_raw=request_raw)))
+    github.rest_api.statistics = RequestStatistics()
+    task = _validation()
+    task.pull_request_or_number = task._pull_request
+    task.schedule_automerge_task = Mock()
+    task._execute = AsyncMock()
+    fail_task = AsyncMock()
+    finish_task = AsyncMock()
+    monkeypatch.setattr("otterdog.webapp.tasks.create_task", AsyncMock())
+    monkeypatch.setattr("otterdog.webapp.tasks.fail_task", fail_task)
+    monkeypatch.setattr("otterdog.webapp.tasks.finish_task", finish_task)
+
+    await task.execute()
+
+    task._execute.assert_not_awaited()
+    fail_task.assert_awaited_once()
+    finish_task.assert_not_awaited()
+    assert response_body in str(fail_task.await_args.args[1])
+    pending, failure = [json.loads(call.kwargs["data"]) for call in request_raw.await_args_list]
+    assert pending["state"] == "pending"
+    assert failure["state"] == "failure"
+    assert failure["description"] == (
+        "Validation could not start: GitHub status update returned HTTP 503. Retry with /otterdog validate."
+    )
 
 
 async def test_validation_hides_the_comments_it_replaces(github):
