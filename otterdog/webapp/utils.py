@@ -38,12 +38,12 @@ _OTTERDOG_CONFIG_LOCK = asyncio.Lock()
 
 _CREATE_INSTALLATION_TOKEN_LOCK = asyncio.Lock()
 
-# caches a configuration unless a more recent one is: the client sends a command again when its reply was lost,
-# which could then overwrite the configuration that another worker cached meanwhile
+# caches a configuration unless a more recent one is, which is returned instead: the client sends a command again
+# when its reply was lost, which could then overwrite the configuration that another worker cached meanwhile
 _CACHE_CONFIG_UNLESS_NEWER = (
-    "local current = redis.call('hget', KEYS[1], 'created_at') "
-    "if current and current > ARGV[2] then return 0 end "
-    "redis.call('hset', KEYS[1], 'configuration', ARGV[1], 'created_at', ARGV[2]) return 1"
+    "local cached = redis.call('hmget', KEYS[1], 'configuration', 'created_at') "
+    "if cached[1] and cached[2] and cached[2] > ARGV[2] then return cached end "
+    "redis.call('hset', KEYS[1], 'configuration', ARGV[1], 'created_at', ARGV[2]) return false"
 )
 
 _GLOBAL_POLICIES: list[Policy] | None = None
@@ -188,13 +188,22 @@ async def refresh_otterdog_config(sha: str | None = None) -> OtterdogConfig:
     _OTTERDOG_CONFIG = config
     _OTTERDOG_CONFIG_RETRIEVED_AT = created_at
 
-    await redis.eval(
+    more_recent = await redis.eval(
         _CACHE_CONFIG_UNLESS_NEWER,
         1,
         f"config:{config_url}",
         json.dumps(config.configuration),
         created_at.isoformat(),
     )
+
+    if more_recent is not None:
+        # the caller goes on with it: updating the installations from the one loaded here would revert them
+        logger.info("a more recent otterdog config has been cached meanwhile, using it instead")
+        configuration, created_at_str = (value.decode("utf-8") for value in more_recent)
+        config = OtterdogConfig.from_dict(json.loads(configuration), False, current_app.config["APP_ROOT"])
+
+        _OTTERDOG_CONFIG = config
+        _OTTERDOG_CONFIG_RETRIEVED_AT = datetime.fromisoformat(created_at_str)
 
     return config
 
