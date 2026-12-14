@@ -48,6 +48,10 @@ class Lease:
     It expires after ttl seconds unless renewed, so that a worker disappearing while holding it does
     not keep it forever. MongoDB sets and compares the expiry with its own clock, as it executes a claim
     or a renewal: neither the clocks of the workers nor the time a request took to reach it matter.
+
+    A claim that MongoDB does not answer in time is given up, yet MongoDB may still execute it later. A lease is
+    thus first claimed for a short while only, then confirmed for its whole duration: a claim that was given up
+    holds back the other workers for that short while at most.
     """
 
     def __init__(self, key: str, ttl: int) -> None:
@@ -61,6 +65,8 @@ class Lease:
         # expired, while a lease that another worker holds is left as it is, and one already claimed through
         # this instance is extended
         free = {"$or": [{"$lte": ["$expires_at", "$$NOW"]}, {"$eq": ["$token", self._token]}]}
+        # long enough for its confirmation, which shares the deadline of the claim, to find it still claimed
+        claimed_until = {"$add": ["$$NOW", 2 * self._seconds() * 1000]}
         try:
             async with self._deadline():
                 try:
@@ -70,7 +76,7 @@ class Lease:
                             {
                                 "$set": {
                                     "token": {"$cond": [free, self._token, "$token"]},
-                                    "expires_at": {"$cond": [free, self._expiry(), "$expires_at"]},
+                                    "expires_at": {"$cond": [free, claimed_until, "$expires_at"]},
                                 }
                             }
                         ],
@@ -82,6 +88,9 @@ class Lease:
                     # created meanwhile, by another worker, or by a concurrent call through this instance: the lease
                     # is then held all the same
                     held = await _leases().find_one({"_id": self.key, "token": self._token}) is not None
+
+                if held:
+                    held = await self._confirm()
         except TimeoutError:
             # the reply to a claim may take long, e.g. while MongoDB fails over: the lease is given up, as it may
             # expire, and another worker take it over, before it is first renewed
@@ -94,6 +103,14 @@ class Lease:
 
         self._lost = False
         return True
+
+    async def _confirm(self) -> bool:
+        # never extends a claim that expired: executed late, it would otherwise bring back a lease given up
+        result = await _leases().update_one(
+            {"_id": self.key, "token": self._token, "$expr": {"$gt": ["$expires_at", "$$NOW"]}},
+            [{"$set": {"expires_at": self._expiry()}}],
+        )
+        return result.matched_count == 1
 
     async def renew(self) -> bool:
         """
@@ -148,7 +165,7 @@ class Lease:
     @asynccontextmanager
     async def _deadline(self) -> AsyncIterator[None]:
         """Fails with a TimeoutError the operations of the block that MongoDB does not answer in time."""
-        seconds = min(_TIMEOUT_IN_SECONDS, self.ttl / 3)
+        seconds = self._seconds()
         try:
             # motor runs an operation in a thread of a pool shared by the whole webapp: the timeout of pymongo ends
             # the operation itself, whereas the one of asyncio only ends the wait for it, leaving its thread blocked
@@ -159,6 +176,9 @@ class Lease:
             if not ex.timeout:
                 raise
             raise TimeoutError(f"no answer of MongoDB within {seconds}s") from ex
+
+    def _seconds(self) -> float:
+        return min(_TIMEOUT_IN_SECONDS, self.ttl / 3)
 
     def _expiry(self) -> dict[str, Any]:
         # evaluated by MongoDB when it executes the update

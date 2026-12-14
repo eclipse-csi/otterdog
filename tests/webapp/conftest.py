@@ -45,8 +45,8 @@ def app():
 class FakeLeases:
     """
     The collection of the leases in MongoDB, supporting the queries of otterdog.webapp.lease: an update or a
-    deletion of the document of a key matching the given fields, and updates given as a pipeline, whose
-    expressions are evaluated with the clock of MongoDB, `now`.
+    deletion of the document of a key matching the given fields and expression, and updates given as a pipeline,
+    whose expressions are evaluated with the clock of MongoDB, `now`.
 
     As with motor, which runs them in threads, an operation lets other coroutines run, and goes on when the
     coroutine awaiting it is cancelled: an upsert completes after `upsert_delay` seconds. As with MongoDB, the
@@ -73,9 +73,10 @@ class FakeLeases:
         await asyncio.sleep(self.upsert_delay if upsert else 0)
 
         document = self.documents.get(query["_id"])
-        if document is not None and _matches(document, query):
+        if document is not None and _matches(document, query, self.now()):
             self._apply(document, update)
-            if not upsert:
+            # the confirmation of a claim is not a renewal
+            if not upsert and "$expr" not in query:
                 self.renewals += 1
             return SimpleNamespace(matched_count=1)
 
@@ -97,18 +98,21 @@ class FakeLeases:
         await asyncio.sleep(0)
 
         document = self.documents.get(query["_id"])
-        return dict(document) if document is not None and _matches(document, query) else None
+        return dict(document) if document is not None and _matches(document, query, self.now()) else None
 
     async def delete_one(self, query):
         await asyncio.sleep(0)
 
         document = self.documents.get(query["_id"])
-        if document is not None and _matches(document, query):
+        if document is not None and _matches(document, query, self.now()):
             del self.documents[query["_id"]]
 
 
-def _matches(document: dict, query: dict) -> bool:
-    return all(document[field] == value for field, value in query.items())
+def _matches(document: dict, query: dict, now) -> bool:
+    return all(
+        _evaluate(value, document, now) if field == "$expr" else document[field] == value
+        for field, value in query.items()
+    )
 
 
 def _evaluate(expression, document: dict, now):
@@ -129,6 +133,8 @@ def _evaluate(expression, document: dict, now):
             return max(x for x in values if x is not None)
         case "$lte":
             return values[0] is None or values[0] <= values[1]
+        case "$gt":
+            return values[0] is not None and values[0] > values[1]
         case "$eq":
             return values[0] == values[1]
         case "$or":

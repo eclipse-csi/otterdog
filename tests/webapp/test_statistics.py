@@ -797,7 +797,12 @@ async def test_a_refresh_whose_renewals_are_left_unanswered_completes(fake_lease
     class _Installation:
         github_id = "org"
 
+    update_one = fake_leases.update_one
+
     async def never_answered(query, update, upsert=False):
+        # the claim is still confirmed
+        if "$expr" in query:
+            return await update_one(query, update, upsert)
         await asyncio.Event().wait()
 
     async def collect(installation, bot_login):

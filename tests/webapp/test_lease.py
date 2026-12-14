@@ -93,6 +93,36 @@ async def test_a_lease_claimed_too_slowly_is_given_up(fake_leases):
     assert await other.acquire() is True
 
 
+async def test_a_claim_executed_after_it_was_given_up_does_not_hold_the_lease_for_long(fake_leases, monkeypatch):
+    """
+    MongoDB may execute a claim once its deadline has passed, when nobody releases the lease anymore: it is claimed
+    for a short while only, rather than for its whole duration, 5 minutes for a check of the blueprints.
+    """
+    from otterdog.webapp import lease as lease_module
+
+    monkeypatch.setattr(lease_module, "_TIMEOUT_IN_SECONDS", 0.05)
+    given_up = Lease("key", 300)
+    other = Lease("key", 300)
+    fake_leases.upsert_delay = 0.1
+
+    assert await given_up.acquire() is False
+    assert "key" not in fake_leases.documents
+
+    # the claim is executed all the same
+    await asyncio.sleep(0.1)
+    assert fake_leases.documents["key"]["token"] == given_up._token
+    assert fake_leases.documents["key"]["expires_at"] - current_utc_time() < timedelta(seconds=1)
+
+    fake_leases.upsert_delay = 0
+    await asyncio.sleep(0.15)
+    assert await other.acquire() is True
+    assert fake_leases.documents["key"]["expires_at"] - current_utc_time() > timedelta(seconds=299)
+
+    # nor does its confirmation, executed late as well, extend a claim that expired
+    assert await given_up._confirm() is False
+    assert fake_leases.documents["key"]["token"] == other._token
+
+
 async def test_a_claim_left_unanswered_is_given_up(fake_leases, monkeypatch):
     """MongoDB may never answer: the work that claims the lease, e.g. the request of a check, would never end."""
 
