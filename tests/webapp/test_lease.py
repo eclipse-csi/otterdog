@@ -146,6 +146,29 @@ async def test_a_renewal_left_unanswered_fails(fake_leases, monkeypatch):
     assert isinstance(renewal.exception(), TimeoutError)
 
 
+async def test_a_release_left_unanswered_does_not_hold_back_the_work(fake_leases, monkeypatch, caplog):
+    """MongoDB may never answer: the work that is done ends, e.g. the request of a check, and the lease expires."""
+
+    async def never_answered(query):
+        await asyncio.Event().wait()
+
+    lease = Lease("key", 0.3)
+    await lease.acquire()
+    monkeypatch.setattr(fake_leases, "delete_one", never_answered)
+
+    async def hold() -> None:
+        async with lease.held():
+            pass
+
+    holder = asyncio.create_task(hold())
+    done, _ = await asyncio.wait([holder], timeout=2)
+    holder.cancel()
+
+    assert done == {holder}
+    assert holder.exception() is None
+    assert "could not release the lease 'key', which is left to expire" in caplog.text
+
+
 async def test_a_held_lease_is_renewed_and_released_afterward(fake_leases):
     lease = Lease("key", 1)
     await lease.acquire()

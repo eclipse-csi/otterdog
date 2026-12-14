@@ -28,8 +28,9 @@ if TYPE_CHECKING:
 
 logger = getLogger(__name__)
 
-# MongoDB may never answer a renewal, which then fails rather than hold back the work that waits for it
-_RENEWAL_TIMEOUT_IN_SECONDS = 10.0
+# MongoDB may never answer a renewal or a release, which then gives up rather than hold back the work that waits
+# for it
+_TIMEOUT_IN_SECONDS = 10.0
 
 
 def _leases() -> AsyncIOMotorCollection:
@@ -107,7 +108,7 @@ class Lease:
             return False
 
         # renewals may reach MongoDB out of order, none moves the expiry backward
-        async with asyncio.timeout(min(_RENEWAL_TIMEOUT_IN_SECONDS, self.ttl / 3)):
+        async with self._timeout():
             result = await _leases().update_one(
                 {"_id": self.key, "token": self._token},
                 [{"$set": {"expires_at": {"$max": ["$expires_at", self._expiry()]}}}],
@@ -120,8 +121,13 @@ class Lease:
         return False
 
     async def release(self) -> None:
-        # a lease that has been taken over is left to its new holder
-        await _leases().delete_one({"_id": self.key, "token": self._token})
+        try:
+            async with self._timeout():
+                # a lease that has been taken over is left to its new holder
+                await _leases().delete_one({"_id": self.key, "token": self._token})
+        except TimeoutError:
+            # the work it protected is done, and does not wait any longer
+            logger.warning("could not release the lease '%s', which is left to expire", self.key)
 
     @asynccontextmanager
     async def held(self) -> AsyncIterator[None]:
@@ -138,6 +144,9 @@ class Lease:
             finally:
                 # the lease is released even if cancelled meanwhile, e.g. as the webapp shuts down
                 await self.release()
+
+    def _timeout(self) -> asyncio.Timeout:
+        return asyncio.timeout(min(_TIMEOUT_IN_SECONDS, self.ttl / 3))
 
     def _expiry(self) -> dict[str, Any]:
         # evaluated by MongoDB when it executes the update

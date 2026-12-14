@@ -804,7 +804,7 @@ async def test_a_refresh_whose_renewals_are_left_unanswered_completes(fake_lease
         return {"org_id": installation.github_id, "days": {}, "open": [], "open_now": 0, "bots": []}
 
     store_digest = AsyncMock()
-    monkeypatch.setattr(lease, "_RENEWAL_TIMEOUT_IN_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(lease, "_TIMEOUT_IN_SECONDS", 0.05, raising=False)
     monkeypatch.setattr(fake_leases, "update_one", never_answered)
     monkeypatch.setattr(statistics, "get_app_bot_login", AsyncMock(return_value="otterdog[bot]"))
     monkeypatch.setattr(statistics, "_installations_for", AsyncMock(return_value=[_Installation()]))
