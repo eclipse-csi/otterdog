@@ -202,9 +202,11 @@ def test_a_large_configuration_stays_responsive(playground):
     page.select_option("#playground-output-view", "section:settings")
     page.locator(".playground-example").nth(5).click()
     playground.wait_evaluated()
+    playground.wait_idle()
     evaluations = playground.evaluations
     page.locator(".playground-example[data-organization]").click()
     playground.wait_evaluated()
+    playground.wait_idle()
     assert playground.evaluations == evaluations, "shown again without evaluation"
     assert page.locator("#playground-output-view").input_value() == "section:settings"
 
