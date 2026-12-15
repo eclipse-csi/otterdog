@@ -76,6 +76,10 @@ class CheckConfigurationInSyncTask(InstallationBasedTask, Task[bool]):
             self.repo_name,
         )
 
+        # known from a webhook, a failure to read the installation token can then be reported on its commit
+        if not isinstance(self.pull_request_or_number, int):
+            self._pull_request = self.pull_request_or_number
+
         rest_api = await self.rest_api
 
         if isinstance(self.pull_request_or_number, int):
@@ -83,8 +87,6 @@ class CheckConfigurationInSyncTask(InstallationBasedTask, Task[bool]):
                 self.org_id, self.repo_name, str(self.pull_request_number)
             )
             self._pull_request = PullRequest.model_validate(response)
-        else:
-            self._pull_request = self.pull_request_or_number
 
         # do not perform checks every time a pull request is synchronized
         # if the last check was done within an hour
@@ -132,7 +134,10 @@ class CheckConfigurationInSyncTask(InstallationBasedTask, Task[bool]):
 
     async def _post_execute(self, result_or_exception: bool | Exception) -> None:
         if isinstance(result_or_exception, Exception):
-            await self._create_failure_status()
+            # failed before retrieving the pull request, e.g. while reading the installation token:
+            # there is no commit to report on
+            if hasattr(self, "_pull_request"):
+                await self._create_failure_status()
         else:
             await self._update_final_status(result_or_exception)
 
