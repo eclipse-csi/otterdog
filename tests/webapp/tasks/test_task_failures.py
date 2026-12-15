@@ -6,6 +6,7 @@
 #  SPDX-License-Identifier: EPL-2.0
 #  *******************************************************************************
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -63,9 +64,13 @@ def _assert_recorded_as_failed_with(github, error: Exception) -> None:
     github.service.finish_task.assert_not_awaited()
 
 
+def _logged_errors(caplog) -> list[BaseException]:
+    return [record.exc_info[1] for record in caplog.records if record.levelno >= logging.ERROR and record.exc_info]
+
+
 @pytest.mark.parametrize("task_type", [ValidatePullRequestTask, CheckConfigurationInSyncTask])
 @pytest.mark.parametrize("fail", [_redis_fails_once, _github_fails], ids=["redis", "github"])
-async def test_failure_before_retrieving_the_pull_request_is_recorded(github, task_type, fail):
+async def test_failure_before_retrieving_the_pull_request_is_recorded(github, task_type, fail, caplog):
     error = fail(github)
 
     # requested by a comment, the task only knows the number of the pull request
@@ -74,8 +79,9 @@ async def test_failure_before_retrieving_the_pull_request_is_recorded(github, ta
 
     assert await task.execute() is error
 
-    # there is no commit to report the failure on
+    # there is no commit to report the failure on, which is not attempted: it would log an error of its own
     github.rest_api.commit.create_commit_status.assert_not_awaited()
+    assert _logged_errors(caplog) == [error]
     _assert_recorded_as_failed_with(github, error)
 
 
@@ -89,14 +95,15 @@ async def test_apply_failing_before_retrieving_the_pull_request_is_recorded(gith
     _assert_recorded_as_failed_with(github, error)
 
 
-async def test_validation_whose_failure_cannot_be_reported_is_recorded(github):
+@pytest.mark.parametrize("task_type", [ValidatePullRequestTask, CheckConfigurationInSyncTask])
+async def test_task_whose_failure_cannot_be_reported_is_recorded(github, task_type):
     """Redis stays unavailable: neither the pending status nor the failure status can be created."""
     error = redis_exceptions.ConnectionError("Error while reading from valkey:6379 : (113, 'No route to host')")
     github.monkeypatch.setattr("otterdog.webapp.tasks.get_rest_api_for_installation", AsyncMock(side_effect=error))
 
     # triggered by a webhook, the task knows the pull request
     pull_request = SimpleNamespace(number=10, head=SimpleNamespace(sha="a" * 40))
-    task = ValidatePullRequestTask(1, "org", ".otterdog", pull_request)
+    task = task_type(1, "org", ".otterdog", pull_request)
     task.schedule_automerge_task = Mock()
 
     assert await task.execute() is error

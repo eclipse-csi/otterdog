@@ -93,6 +93,22 @@ async def test_a_lease_claimed_too_slowly_is_given_up(fake_leases):
     assert await other.acquire() is True
 
 
+async def test_a_lease_whose_claim_was_answered_too_late_is_released(fake_leases, monkeypatch):
+    """MongoDB executed the claim in time, unlike its reply: the lease given up does not hold back the other workers."""
+    lease = Lease("key", 0.3)
+    find_one_and_update = fake_leases.find_one_and_update
+
+    async def answered_late(*args, **kwargs):
+        document = await find_one_and_update(*args, **kwargs)
+        await asyncio.sleep(0.2)
+        return document
+
+    monkeypatch.setattr(fake_leases, "find_one_and_update", answered_late)
+
+    assert await lease.acquire() is False
+    assert "key" not in fake_leases.documents
+
+
 async def test_a_claim_executed_after_it_was_given_up_does_not_hold_the_lease_for_long(fake_leases, monkeypatch):
     """
     MongoDB may execute a claim once its deadline has passed, when nobody releases the lease anymore: it is claimed
@@ -212,6 +228,29 @@ async def test_the_operations_are_bounded_by_pymongo(fake_leases):
         await lease.release()
 
 
+async def test_an_error_of_mongodb_other_than_a_timeout_is_raised(fake_leases):
+    """Taken as a timeout, it would report a lease as held by another worker, or as released."""
+    from pymongo.errors import OperationFailure
+
+    async def failed(*args, **kwargs):
+        raise OperationFailure("not authorized", 13)
+
+    lease = Lease("key", 300)
+    await lease.acquire()
+
+    with (
+        mock.patch.object(fake_leases, "find_one_and_update", failed),
+        mock.patch.object(fake_leases, "update_one", failed),
+        mock.patch.object(fake_leases, "delete_one", failed),
+    ):
+        with pytest.raises(OperationFailure):
+            await Lease("other", 300).acquire()
+        with pytest.raises(OperationFailure):
+            await lease.renew()
+        with pytest.raises(OperationFailure):
+            await lease.release()
+
+
 async def test_a_lease_is_only_renewed_and_released_by_its_holder(fake_leases):
     """The lease of a stalled holder may have expired and been taken over meanwhile."""
     stalled = Lease("key", 300)
@@ -303,6 +342,35 @@ async def test_a_held_lease_is_renewed_and_released_afterward(fake_leases):
     assert fake_leases.renewals == 1
 
 
+async def test_a_held_lease_is_renewed_again_after_a_failed_renewal(fake_leases, monkeypatch):
+    """MongoDB may be unavailable for a while: the lease only expires if it cannot be renewed anymore."""
+    from pymongo.errors import AutoReconnect
+
+    lease = Lease("key", 0.3)
+    await lease.acquire()
+    update_one = fake_leases.update_one
+    renewed = asyncio.Event()
+    attempts = 0
+
+    async def fails_once(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise AutoReconnect("connection closed")
+
+        result = await update_one(*args, **kwargs)
+        renewed.set()
+        return result
+
+    monkeypatch.setattr(fake_leases, "update_one", fails_once)
+
+    async with lease.held():
+        async with asyncio.timeout(2):
+            await renewed.wait()
+
+    assert fake_leases.renewals == 1
+
+
 async def test_a_held_lease_is_no_longer_renewed_once_taken_over(fake_leases):
     lease = Lease("key", 1)
     other = Lease("key", 1)
@@ -348,6 +416,31 @@ async def test_a_held_lease_cancelled_twice_is_released(fake_leases):
 
     # leaves the time to complete to an operation that the cancellation did not wait for
     await asyncio.sleep(0.3)
+    assert "key" not in fake_leases.documents
+
+
+async def test_a_held_lease_cancelled_again_while_its_renewal_stops_is_released(fake_leases):
+    """The second cancellation, as when the webapp shuts down, comes before the lease is released."""
+    lease = Lease("key", 300)
+    await lease.acquire()
+    held = asyncio.Event()
+
+    async def hold() -> None:
+        async with lease.held():
+            held.set()
+            await asyncio.Event().wait()
+
+    holder = asyncio.create_task(hold())
+    await held.wait()
+
+    holder.cancel()
+    # the block is left, and waits for its renewal to stop
+    await asyncio.sleep(0)
+    holder.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+
     assert "key" not in fake_leases.documents
 
 
