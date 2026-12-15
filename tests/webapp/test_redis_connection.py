@@ -147,6 +147,16 @@ def test_the_app_connects_to_redis_with_the_options(monkeypatch):
     assert init_app.call_args.kwargs.keys() == redis_connection_options().keys()
 
 
+def test_a_connection_is_given_as_long_as_a_command():
+    """
+    The event loop measures the timeouts, and the evaluation of a large configuration blocks it for seconds: a
+    connection given less time than a command would fail although Redis answers.
+    """
+    options = redis_connection_options()
+
+    assert options["socket_connect_timeout"] >= options["socket_timeout"]
+
+
 async def test_command_is_retried_once_its_connection_dropped(server, backoffs):
     # the connection the client keeps is dropped, e.g. the node of Redis went down
     redis_server = await server([_ANSWER, _DROP, _ANSWER])
@@ -179,6 +189,24 @@ async def test_connecting_to_an_unreachable_redis_fails_at_once(server, backoffs
 
     with pytest.raises(redis_exceptions.ConnectionError):
         await _ping(redis_server)
+
+    assert backoffs == []
+
+
+async def test_connecting_to_a_redis_that_does_not_answer_times_out(server, backoffs, monkeypatch):
+    """A node that went away without refusing connections: the command does not wait until TCP gives up."""
+    monkeypatch.setattr(webapp, "_REDIS_CONNECT_TIMEOUT_IN_SECONDS", 0.05)
+    redis_server = await server([_ANSWER], started=False)
+
+    async def never_connected(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio, "open_connection", never_connected)
+
+    # well before a command would time out
+    async with asyncio.timeout(1):
+        with pytest.raises(redis_exceptions.TimeoutError, match="Timeout connecting to server"):
+            await _ping(redis_server)
 
     assert backoffs == []
 
