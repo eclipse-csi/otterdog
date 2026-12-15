@@ -905,7 +905,13 @@ async def refresh_organization_digests() -> None:
     """
 
     lease = Lease(_REFRESH_LOCK_KEY, _REFRESH_LOCK_TTL)
-    if not await lease.acquire():
+    try:
+        claimed = await lease.acquire()
+    except TimeoutError as ex:
+        logger.warning("could not claim the lease of the refresh of the pull request digests, skipping it: %r", ex)
+        return
+
+    if not claimed:
         logger.info("a refresh of the pull request digests is already running, skipping this one")
         return
 

@@ -91,6 +91,27 @@ async def test_init_is_rejected_while_another_one_runs(app, fake_leases, init_sc
     routes.refresh_otterdog_config.assert_awaited_once()
 
 
+def _leave_claims_unanswered(fake_leases, monkeypatch) -> None:
+    from otterdog.webapp import lease
+
+    async def never_answered(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(lease, "_TIMEOUT_IN_SECONDS", 0.05)
+    monkeypatch.setattr(fake_leases, "find_one_and_update", never_answered)
+
+
+async def test_init_fails_when_mongodb_does_not_answer(app, fake_leases, init_scheduling_a_task, monkeypatch):
+    """No initialization is known to be running: the request fails, rather than being rejected as if one was."""
+    _leave_claims_unanswered(fake_leases, monkeypatch)
+
+    async with app.test_request_context("/internal/init"):
+        with pytest.raises(TimeoutError):
+            await routes.init()
+
+    routes.refresh_otterdog_config.assert_not_awaited()
+
+
 async def test_the_init_lease_is_held_until_the_tasks_it_scheduled_completed(app, fake_leases, init_scheduling_a_task):
     """The response is sent once the tasks are scheduled, calling again meanwhile would schedule them once more."""
     async with app.test_request_context("/internal/init"):
@@ -153,6 +174,19 @@ async def test_check_is_rejected_while_another_one_runs(app, fake_leases, monkey
     assert routes._CHECK_LEASE_KEY not in fake_leases.documents
     _, status = await check()
     assert status == 200
+
+
+async def test_check_fails_when_mongodb_does_not_answer(app, fake_leases, monkeypatch):
+    """No check is known to be running: the request fails, rather than being rejected as if one was."""
+    get_blueprints = mock.AsyncMock(return_value=[])
+    monkeypatch.setattr(routes, "get_blueprints_by_last_checked_time", get_blueprints)
+    _leave_claims_unanswered(fake_leases, monkeypatch)
+
+    async with app.test_request_context("/internal/check"):
+        with pytest.raises(TimeoutError):
+            await routes.check(50)
+
+    get_blueprints.assert_not_awaited()
 
 
 async def test_the_check_lease_is_released_when_the_check_fails(app, fake_leases, monkeypatch):

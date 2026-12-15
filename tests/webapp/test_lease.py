@@ -86,7 +86,9 @@ async def test_a_lease_claimed_too_slowly_is_given_up(fake_leases):
     other = Lease("key", 300)
     fake_leases.upsert_delay = 0.2
 
-    assert await slow.acquire() is False
+    # not reported as held by another worker
+    with pytest.raises(TimeoutError):
+        await slow.acquire()
     assert "key" not in fake_leases.documents
 
     fake_leases.upsert_delay = 0
@@ -105,7 +107,8 @@ async def test_a_lease_whose_claim_was_answered_too_late_is_released(fake_leases
 
     monkeypatch.setattr(fake_leases, "find_one_and_update", answered_late)
 
-    assert await lease.acquire() is False
+    with pytest.raises(TimeoutError):
+        await lease.acquire()
     assert "key" not in fake_leases.documents
 
 
@@ -122,7 +125,8 @@ async def test_a_claim_executed_after_it_was_given_up_does_not_hold_the_lease_fo
     token = given_up._token
     fake_leases.upsert_delay = 0.1
 
-    assert await given_up.acquire() is False
+    with pytest.raises(TimeoutError):
+        await given_up.acquire()
     assert "key" not in fake_leases.documents
 
     # the claim is executed all the same
@@ -165,7 +169,8 @@ async def test_the_release_of_a_claim_given_up_does_not_drop_the_lease_claimed_a
 
     monkeypatch.setattr(fake_leases, "find_one_and_update", never_answered)
     monkeypatch.setattr(fake_leases, "delete_one", executed_late)
-    assert await lease.acquire() is False
+    with pytest.raises(TimeoutError):
+        await lease.acquire()
 
     monkeypatch.setattr(fake_leases, "find_one_and_update", find_one_and_update)
     assert await lease.acquire() is True
@@ -190,7 +195,7 @@ async def test_a_claim_left_unanswered_is_given_up(fake_leases, monkeypatch):
     claim.cancel()
 
     assert done == {claim}
-    assert claim.result() is False
+    assert isinstance(claim.exception(), TimeoutError)
 
 
 async def test_the_operations_are_bounded_by_pymongo(fake_leases):
@@ -221,7 +226,8 @@ async def test_the_operations_are_bounded_by_pymongo(fake_leases):
         mock.patch.object(fake_leases, "update_one", timed_out),
         mock.patch.object(fake_leases, "delete_one", timed_out),
     ):
-        assert await Lease("other", 300).acquire() is False
+        with pytest.raises(TimeoutError):
+            await Lease("other", 300).acquire()
         with pytest.raises(TimeoutError):
             await lease.renew()
         # left to expire
@@ -229,7 +235,7 @@ async def test_the_operations_are_bounded_by_pymongo(fake_leases):
 
 
 async def test_an_error_of_mongodb_other_than_a_timeout_is_raised(fake_leases):
-    """Taken as a timeout, it would report a lease as held by another worker, or as released."""
+    """Taken as a timeout, it would pass for a MongoDB that is only slow to answer, and a release would ignore it."""
     from pymongo.errors import OperationFailure
 
     async def failed(*args, **kwargs):

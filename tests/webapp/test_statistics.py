@@ -683,6 +683,30 @@ async def test_a_refresh_of_the_digests_is_skipped_while_another_one_runs(fake_l
     assert statistics._REFRESH_LOCK_KEY not in fake_leases.documents
 
 
+async def test_a_refresh_whose_lease_is_left_unanswered_is_skipped(fake_leases, monkeypatch, caplog):
+    """MongoDB does not answer the claim: no other refresh is known to be running, which is not reported either."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from otterdog.webapp import lease, statistics
+
+    async def never_answered(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    collect_digests = AsyncMock()
+    monkeypatch.setattr(lease, "_TIMEOUT_IN_SECONDS", 0.05)
+    monkeypatch.setattr(fake_leases, "find_one_and_update", never_answered)
+    monkeypatch.setattr(statistics, "collect_organization_digests", collect_digests)
+
+    with caplog.at_level("INFO"):
+        async with asyncio.timeout(2):
+            await statistics.refresh_organization_digests()
+
+    collect_digests.assert_not_awaited()
+    assert "could not claim the lease of the refresh of the pull request digests, skipping it" in caplog.text
+    assert "already running" not in caplog.text
+
+
 async def test_a_refresh_whose_lease_could_not_be_renewed_releases_it_once_completed(fake_leases, monkeypatch):
     """
     A renewal failing, e.g. while MongoDB fails over, must not end the refresh: the lease expires if it can not be

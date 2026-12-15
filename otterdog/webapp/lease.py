@@ -61,6 +61,11 @@ class Lease:
         self._lost = False
 
     async def acquire(self) -> bool:
+        """
+        Claims the lease, and returns whether it is held: it is not while another worker holds it. Fails with a
+        TimeoutError if MongoDB does not answer: the claim is given up, whether another worker holds the lease is
+        then unknown.
+        """
         # takes over an expired lease or creates a missing one, whose fields are missing and thus compare as
         # expired, while a lease that another worker holds is left as it is, and one already claimed through
         # this instance is extended
@@ -96,7 +101,7 @@ class Lease:
             # expire, and another worker take it over, before it is first renewed
             logger.warning("the lease '%s' was claimed too slowly to be held safely, giving it up", self.key)
             await self.release()
-            return False
+            raise
 
         if not held:
             return False

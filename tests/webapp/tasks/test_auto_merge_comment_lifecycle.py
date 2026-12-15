@@ -289,6 +289,49 @@ async def test_status_is_updated_when_the_lease_cannot_be_acquired(github, monke
     assert _shows_ready_to_merge(github)
 
 
+async def test_status_reflects_the_latest_state_when_updated_while_mongodb_does_not_answer(
+    github, fake_leases, monkeypatch
+):
+    """
+    MongoDB may not answer for longer than a claim waits for it, e.g. while it elects a primary: the updates started
+    meanwhile claim the lease again once it is back, rather than all run without it.
+    """
+    _validated(github)
+    monkeypatch.setattr("otterdog.webapp.lease._TIMEOUT_IN_SECONDS", 0.05)
+    find_one_and_update = fake_leases.find_one_and_update
+    get_comment = github.comments.get
+    # the first claim of each update
+    unanswered_claims = 2
+    state_changed = False
+
+    async def unanswered_at_first(*args, **kwargs):
+        nonlocal unanswered_claims
+        if unanswered_claims > 0:
+            unanswered_claims -= 1
+            await asyncio.Event().wait()
+        return await find_one_and_update(*args, **kwargs)
+
+    async def get_comment_while_the_approval_is_dismissed(comment_id):
+        nonlocal state_changed
+        comment = await get_comment(comment_id)
+        if not state_changed:
+            state_changed = True
+            # the state changes while the first update is running, e.g. the author leaves the approval team
+            github.store.fields["author_can_auto_merge"] = False
+            await asyncio.sleep(0.05)
+        return comment
+
+    monkeypatch.setattr(fake_leases, "find_one_and_update", unanswered_at_first)
+    github.graphql_api.get_issue_comment.side_effect = get_comment_while_the_approval_is_dismissed
+
+    # fails rather than waits a minute for a lease that is never acquired
+    async with asyncio.timeout(5):
+        await asyncio.gather(_update_status(), _update_status())
+
+    assert unanswered_claims == 0
+    assert not _shows_ready_to_merge(github)
+
+
 async def test_status_is_not_updated_before_the_first_validation(github):
     await _update_status()
 
