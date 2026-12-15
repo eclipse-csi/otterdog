@@ -221,13 +221,14 @@ async def test_the_operations_are_bounded_by_pymongo(fake_leases):
         raise NetworkTimeout("timed out")
 
     await lease.acquire()
+    other = Lease("other", 300)
     with (
         mock.patch.object(fake_leases, "find_one_and_update", timed_out),
         mock.patch.object(fake_leases, "update_one", timed_out),
         mock.patch.object(fake_leases, "delete_one", timed_out),
     ):
         with pytest.raises(TimeoutError):
-            await Lease("other", 300).acquire()
+            await other.acquire()
         with pytest.raises(TimeoutError):
             await lease.renew()
         # left to expire
@@ -243,6 +244,7 @@ async def test_an_error_of_mongodb_other_than_a_timeout_is_raised(fake_leases):
 
     lease = Lease("key", 300)
     await lease.acquire()
+    other = Lease("other", 300)
 
     with (
         mock.patch.object(fake_leases, "find_one_and_update", failed),
@@ -250,7 +252,7 @@ async def test_an_error_of_mongodb_other_than_a_timeout_is_raised(fake_leases):
         mock.patch.object(fake_leases, "delete_one", failed),
     ):
         with pytest.raises(OperationFailure):
-            await Lease("other", 300).acquire()
+            await other.acquire()
         with pytest.raises(OperationFailure):
             await lease.renew()
         with pytest.raises(OperationFailure):
