@@ -10,7 +10,8 @@ A value of a resource is determined in the following order:
 
 1. **The default configuration** defines a function for each resource type, e.g. `orgs.newRepo` or
    `orgs.newBranchProtectionRule`. Each function returns an object with a default value for every supported
-   property. The default configuration to use is set by `base_template` in the `otterdog.json` file, see
+   property. The default configuration packaged with otterdog is used, unless `base_template` sets another one in the
+   `otterdog.json` file, see
    [Default configuration](../../operating_otterdog/setup.md#default-configuration).
 2. **The configuration of your organization** overrides the properties that should differ from the defaults.
    These are the *explicit* values, all other values are *inherited*.
@@ -46,7 +47,7 @@ values computed from variables or functions.
 !!! note
 
     The values are compared with the default configuration of otterdog, i.e. the `base_template` of the
-    organization, not with the defaults of GitHub. Otterdog applies the values of its default configuration: a value
+    organization or the one packaged with otterdog, not with the defaults of GitHub. Otterdog applies the values of its default configuration: a value
     that equals the default of GitHub but differs from the default configuration is required, e.g.
     `allow_merge_commit: true` when the default configuration disables merge commits.
 
