@@ -1,5 +1,9 @@
 name: Generate and ingest SBOM into sbom.eclipse.org
 
+# The SBOM of the package published to PyPI, the CLI: its Python dependencies, and the code compiled into their wheels.
+# The SBOM of the webapp is the SBOM of its container image, uploaded by generate-sbom-webapp.yml, which publish.yml
+# calls once the image is pushed.
+
 on:
   push:
     branches: [main]
@@ -39,8 +43,9 @@ jobs:
         with:
           virtualenvs-in-project: true
           version: ${{ env.POETRY_VERSION }}
-      # cyclonedx-py comes from the sbom group of poetry.lock, kept up to date by Dependabot. It is taken from the
-      # commit of this workflow, available thanks to fetch-depth 0: the version checked out may predate the group.
+      # cyclonedx-py comes from the sbom group of poetry.lock, kept up to date by Dependabot. It is taken, with the script
+      # that adds the SBOMs of the wheels, from the commit of this workflow, available thanks to fetch-depth 0: the
+      # version checked out may predate them.
       - name: Install cyclonedx-py
         shell: bash
         env:
@@ -51,18 +56,26 @@ jobs:
           mkdir -p "$tool_dir"
           git show "$GITHUB_WORKFLOW_SHA:pyproject.toml" > "$tool_dir/pyproject.toml"
           git show "$GITHUB_WORKFLOW_SHA:poetry.lock" > "$tool_dir/poetry.lock"
+          git show "$GITHUB_WORKFLOW_SHA:docker/sbom/sbom_wheels.py" > "$tool_dir/sbom_wheels.py"
           poetry -C "$tool_dir" install --only=sbom --no-root
       - name: "Get project version and export requirements"
         id: export
         shell: bash
         run: |
           poetry install
-          poetry export --only=main,app -o requirements.txt
+          # the dependencies of the package: the app group is only installed in the image of the webapp
+          poetry export --only=main -o requirements.txt
           VERSION=$(poetry version -s | sed 's/.dev[0-9]*/.dev/')
           echo "PROJECT_VERSION=$VERSION" >> $GITHUB_OUTPUT
       - name: Generate sbom
         run: |
           "$RUNNER_TEMP/sbom-tool/.venv/bin/cyclonedx-py" requirements --spec-version 1.6 -o otterdog-bom.json
+      # the code compiled into the wheels, e.g. the OpenSSL of cryptography, from the SBOMs they embed (PEP 770)
+      - name: Add the SBOMs of the wheels
+        shell: bash
+        run: |
+          site_packages=$(poetry run python -c 'import sysconfig; print(sysconfig.get_path("platlib"))')
+          python "$RUNNER_TEMP/sbom-tool/sbom_wheels.py" otterdog-bom.json "$site_packages"
       - name: Upload sbom
         uses: eclipse-csi/workflows/upload-sbom@d2d3dbbc0a1907f41892c1698b3c6353235c87cb # main
         with:

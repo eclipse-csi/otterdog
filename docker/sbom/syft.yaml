@@ -1,0 +1,12 @@
+# Configuration of syft for the SBOM of the image, used by .github/workflows/generate-sbom-webapp.yml, and locally with
+#   syft scan <image> -c docker/sbom/syft.yaml -o cyclonedx-json@1.6
+
+# the SBOM of the front-end that docker/Dockerfile embeds into the image (/app/sbom) is only read by this cataloger,
+# which syft does not run on images by default
+select-catalogers:
+  - "+sbom-cataloger"
+
+# otherwise every file of every Debian package becomes a component of the SBOM
+file:
+  metadata:
+    selection: none
