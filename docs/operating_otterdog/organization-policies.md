@@ -15,9 +15,11 @@ organization can deviate from them:
 
 ## The default configuration as baseline
 
-The default configuration, referenced by `base_template` in `otterdog.json`, provides the inherited value of every
-property and defines which settings and resources otterdog manages, see
+The default configuration, referenced by `base_template` in `otterdog.json` or packaged with otterdog without it,
+provides the inherited value of every property and defines which settings and resources otterdog manages, see
 [Inherited and explicit values](../userguide/guides/inheritance.md).
+
+To adapt it, use a default configuration of your own:
 
 - Keep the default configuration in its own repository, protect it like code and publish released versions, e.g.
   as tags, which `base_template` references.
@@ -30,7 +32,8 @@ property and defines which settings and resources otterdog manages, see
 ## Enforce settings with validation scripts
 
 The directory of the default configuration, i.e. the root of the repository referenced by `base_template`, can
-contain Python scripts that otterdog executes during validation:
+contain Python scripts that otterdog executes during validation. The default configuration packaged with otterdog
+contains none, so these scripts need a `base_template`:
 
 | Script                     | Executed for                    | Available variables                                                         |
 |----------------------------|---------------------------------|-----------------------------------------------------------------------------|
