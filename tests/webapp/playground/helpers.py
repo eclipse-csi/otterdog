@@ -17,13 +17,31 @@ from typing import Any
 from otterdog.config import OtterdogConfig
 from otterdog.webapp.home import routes
 
-# Counts the evaluations sent to the worker, captures the copied texts, and finds the CodeMirror view of an element.
+# Counts the evaluations sent to the worker and the messages it has not answered yet, captures the copied texts, and
+# finds the CodeMirror view of an element.
 _INIT_SCRIPT = """
 window.__evaluations = 0;
+// the messages not answered yet, of all the workers, and when a message was last sent or answered
+window.__pending = 0;
+window.__activity = performance.now();
+const settled = (count) => {
+  window.__pending -= count;
+  window.__activity = performance.now();
+};
 const postMessage = Worker.prototype.postMessage;
 Worker.prototype.postMessage = function (message, ...rest) {
+  if (this.__pending === undefined) {
+    this.__pending = 0;
+    this.addEventListener('message', () => { this.__pending--; settled(1); });
+    // a worker that failed is terminated without answering
+    this.addEventListener('error', () => { settled(this.__pending); this.__pending = 0; });
+  }
+  this.__pending++;
+  window.__pending++;
+  window.__activity = performance.now();
   // the comparisons with the default configuration are not counted
-  if (!message.files['playground.jsonnet'].includes('defaultsSame(')) {
+  const main = message?.files?.['playground.jsonnet'];
+  if (typeof main === 'string' && !main.includes('defaultsSame(')) {
     window.__evaluations++;
   }
   return postMessage.call(this, message, ...rest);
@@ -143,6 +161,21 @@ class Playground:
     @property
     def evaluations(self) -> int:
         return self.page.evaluate("window.__evaluations")
+
+    def wait_idle(self, quiet: int = 500, timeout: int = 30000) -> None:
+        """Waits until the worker has answered every message and none was sent or answered for a while.
+
+        Args:
+            quiet: The time without a message sent or answered, in milliseconds. An evaluation following another one,
+                e.g. of the values or the changes, is sent once the worker answered the previous one.
+            timeout: The maximum time to wait, in milliseconds.
+
+        Raises:
+            playwright.sync_api.TimeoutError: The worker did not become idle in time.
+        """
+        self.page.wait_for_function(
+            f"window.__pending === 0 && performance.now() - window.__activity >= {quiet}", timeout=timeout
+        )
 
     @property
     def status(self) -> str:

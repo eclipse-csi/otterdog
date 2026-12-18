@@ -266,6 +266,8 @@ Push your branch, open the pull request against `main`.
     ---
 
     **Copy link** shares your changes, e.g. to discuss them, and **Propose on GitHub** turns them into a pull request.
+    A shared snippet can import `otterdog/resources/defaults/otterdog-defaults.libsonnet`. The Playground uses the
+    selected template for the snippet when it has a matching library.
 
 </div>
 
@@ -690,7 +692,8 @@ them:
 
 `/otterdog validate`
 :   Validates the pull request again and updates the `otterdog-validate` check, e.g. to validate a draft, which is
-    not validated automatically.
+    not validated automatically. Run this command if the check says validation could not start because of a server
+    error while setting its commit status. The previous validation comment stays visible until a new result is posted.
 
 `/otterdog validate info`
 :   The same, and the validation comment also lists the information messages.

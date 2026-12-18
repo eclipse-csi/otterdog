@@ -7,8 +7,9 @@
 #  *******************************************************************************
 
 import contextlib
+import json
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 from pretend import stub
@@ -158,3 +159,99 @@ async def test_global_policies_skip_a_retired_policy_type(app, monkeypatch, capl
     assert record.name == "otterdog.webapp.utils"
     assert record.getMessage() == "failed reading global policy from path 'policies/dependency_track_upload.yml'"
     assert isinstance(record.exc_info[1], ValueError)
+
+
+class _RedisHashes:
+    """The hashes of redis, and the script that caches the configuration."""
+
+    def __init__(self) -> None:
+        self.hashes: dict[str, dict[str, str]] = {}
+
+    async def hset(self, key, mapping):
+        self.hashes.setdefault(key, {}).update(mapping)
+
+    async def hgetall(self, key):
+        return {field.encode(): value.encode() for field, value in self.hashes.get(key, {}).items()}
+
+    async def eval(self, script, numkeys, key, *args):
+        assert script == utils._CACHE_CONFIG_UNLESS_NEWER
+        configuration, created_at = args
+        cached = self.hashes.get(key, {})
+        if "configuration" in cached and cached.get("created_at", "") > created_at:
+            return [cached["configuration"].encode(), cached["created_at"].encode()]
+        self.hashes[key] = {"configuration": configuration, "created_at": created_at}
+        return None
+
+
+async def test_a_configuration_sent_again_does_not_replace_a_more_recent_one(app, monkeypatch, tmp_path):
+    """
+    The client sends the command caching a configuration again when its reply was lost, by then another worker may
+    have cached the configuration of a later push: the workers would load the outdated one.
+    """
+    redis = _RedisHashes()
+    now = datetime(2026, 12, 13, 10, 0, 0, tzinfo=UTC)
+    times = iter([now, now + timedelta(seconds=2), now + timedelta(seconds=1)])
+
+    async def load(sha):
+        return stub(configuration={"sha": sha})
+
+    monkeypatch.setattr(utils, "get_redis", lambda: redis)
+    monkeypatch.setattr(utils, "_get_otterdog_config_url", lambda: "url")
+    monkeypatch.setattr(utils, "_load_otterdog_config", load)
+    monkeypatch.setattr(utils, "current_utc_time", lambda: next(times))
+    monkeypatch.setattr(utils, "_OTTERDOG_CONFIG", None)
+    monkeypatch.setattr(utils, "_OTTERDOG_CONFIG_RETRIEVED_AT", None)
+    app.config["APP_ROOT"] = str(tmp_path)
+
+    async with app.app_context():
+        await utils.refresh_otterdog_config("first")
+        await utils.refresh_otterdog_config("third")
+        # cached before the third, its command reaches redis again after it
+        await utils.refresh_otterdog_config("second")
+
+    assert redis.hashes["config:url"] == {
+        "configuration": '{"sha": "third"}',
+        "created_at": (now + timedelta(seconds=2)).isoformat(),
+    }
+
+
+async def test_a_refresh_goes_on_with_the_more_recent_configuration_cached_meanwhile(app, monkeypatch, tmp_path):
+    """
+    The reply to the command caching the configuration of a push is lost, and the worker handling a later push
+    caches its own, and updates the installations from it, before the client sends the command again: updating
+    them from the configuration of the first push would then revert them.
+    """
+    redis = _RedisHashes()
+    now = datetime(2026, 12, 13, 10, 0, 0, tzinfo=UTC)
+    defaults = {"jsonnet": {"base_template": "https://github.com/org/repo#template.libsonnet@main"}}
+    earlier = {"defaults": defaults, "organizations": [{"name": "project", "github_id": "org"}]}
+    later = {"defaults": defaults, "organizations": [{"name": "project", "github_id": "org", "admin_teams": "team"}]}
+
+    async def load(sha):
+        return stub(configuration=earlier)
+
+    execute = redis.eval
+
+    async def execute_again_after_a_later_push(script, numkeys, key, *args):
+        await execute(script, numkeys, key, *args)
+        redis.hashes[key] = {"configuration": json.dumps(later), "created_at": (now + timedelta(seconds=1)).isoformat()}
+        return await execute(script, numkeys, key, *args)
+
+    monkeypatch.setattr(redis, "eval", execute_again_after_a_later_push)
+    monkeypatch.setattr(utils, "get_redis", lambda: redis)
+    monkeypatch.setattr(utils, "_get_otterdog_config_url", lambda: "url")
+    monkeypatch.setattr(utils, "_load_otterdog_config", load)
+    monkeypatch.setattr(utils, "current_utc_time", lambda: now)
+    monkeypatch.setattr(utils, "_OTTERDOG_CONFIG", None)
+    monkeypatch.setattr(utils, "_OTTERDOG_CONFIG_RETRIEVED_AT", None)
+    app.config["APP_ROOT"] = str(tmp_path)
+
+    async with app.app_context():
+        config = await utils.refresh_otterdog_config("earlier-sha")
+
+        assert config.configuration == later
+        assert config.get_organization_config("project").admin_teams == "team"
+        # the worker keeps it as well, and does not load it again
+        assert await utils.get_otterdog_config() is config
+
+    assert json.loads(redis.hashes["config:url"]["configuration"]) == later

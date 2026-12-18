@@ -18,6 +18,7 @@ from quart import current_app, render_template
 
 from otterdog.models import LivePatchType
 from otterdog.operations.local_plan import LocalPlanOperation
+from otterdog.providers.github.rest.commit_client import CommitStatusError
 from otterdog.utils import IndentingPrinter, LogLevel, restrict_jsonnet_imports, unwrap
 from otterdog.webapp.db.models import TaskModel
 from otterdog.webapp.db.service import update_or_create_pull_request
@@ -136,7 +137,14 @@ class ValidatePullRequestTask(InstallationBasedTask, Task[ValidationResult]):
         if isinstance(result_or_exception, Exception):
             # e.g. the comment of the previous validation has not been replaced, its status still applies
             self.schedule_automerge_task(self.org_id, self.repo_name, self.pull_request_number)
-            await self._create_failure_status()
+            # failed before retrieving the pull request, e.g. while reading the installation token:
+            # there is no commit to report on
+            if hasattr(self, "_pull_request"):
+                try:
+                    await self._create_failure_status(result_or_exception)
+                except Exception:
+                    # Let the task runner record the original validation error even if GitHub is still unavailable.
+                    self.logger.exception("failed to publish validation failure status for %r", self)
         else:
             await self._update_final_status(result_or_exception)
 
@@ -308,7 +316,14 @@ class ValidatePullRequestTask(InstallationBasedTask, Task[ValidationResult]):
             "validating configuration change using otterdog",
         )
 
-    async def _create_failure_status(self):
+    async def _create_failure_status(self, error: Exception) -> None:
+        description = "otterdog validation failed, please contact an admin"
+        if isinstance(error, CommitStatusError) and error.state == "pending" and 500 <= error.http_status < 600:
+            description = (
+                f"Validation could not start: GitHub status update returned HTTP {error.http_status}. "
+                "Retry with /otterdog validate."
+            )
+
         rest_api = await self.rest_api
         await rest_api.commit.create_commit_status(
             self.org_id,
@@ -316,7 +331,7 @@ class ValidatePullRequestTask(InstallationBasedTask, Task[ValidationResult]):
             self._pull_request.head.sha,
             "failure",
             _get_webhook_validation_context(),
-            "otterdog validation failed, please contact an admin",
+            description,
         )
 
     async def _update_final_status(self, validation_result: ValidationResult) -> None:

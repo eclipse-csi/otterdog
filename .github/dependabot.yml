@@ -54,9 +54,12 @@ updates:
     cooldown:
       default-days: 7
 
-  # the base images of the Dockerfile are pinned by tag and digest, keep both up to date
+  # the base images of the Dockerfiles (release image, OSS Scanner build environment) are pinned by tag and digest,
+  # keep both up to date
   - package-ecosystem: "docker"
-    directory: "/docker"
+    directories:
+      - "/docker"
+      - "/.oss-scanner"
     schedule:
       interval: "weekly"
     cooldown:

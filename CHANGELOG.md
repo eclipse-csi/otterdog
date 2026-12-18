@@ -5,9 +5,20 @@ also list every pull request with its author, dependency updates included.
 
 ## [Unreleased]
 
+
 ### Changed
 
  - chore(sbom): publish the SBOM of the webapp image as `otterdog-webapp` on [sbom.eclipse.org](https://sbom.eclipse.org), with its front-end, and list in both SBOMs the code compiled into Python wheels, e.g. the OpenSSL of `cryptography`; the image no longer contains pip nor the Playwright driver, which the webapp does not use.
+
+### Fixed
+
+ - fix(web): explain how to retry PR validation when a server error prevents Otterdog from setting the pending commit status. ([#987](https://github.com/eclipse-csi/otterdog/pull/987))
+ - fix(webapp): keep working when Redis drops a connection or restarts: its commands are retried and give up after a few seconds on a node that does not answer, a task whose failure cannot be reported is recorded as failed instead of finished, and the leases that let a single worker run `/internal/init`, `/internal/check`, the refresh of the pull request statistics or an update of the auto-merge status are kept in MongoDB, so that a restart of Redis no longer lets a second worker start the same work ([#986](https://github.com/eclipse-csi/otterdog/pull/986)).
+
+### Added
+
+ - feat(jsonnet): resolve imports of the defaults packaged with otterdog and open shared Playground snippets that use those imports ([#825](https://github.com/eclipse-csi/otterdog/issues/825)).
+
 
 ## [1.9.0] - 30/11/2026
 
