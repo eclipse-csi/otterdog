@@ -5,22 +5,21 @@ also list every pull request with its author, dependency updates included.
 
 ## [Unreleased]
 
+### Added
+
+ - feat(jsonnet): resolve imports of the defaults packaged with otterdog and open shared Playground snippets that use those imports ([#825](https://github.com/eclipse-csi/otterdog/issues/825), [#989](https://github.com/eclipse-csi/otterdog/pull/989)).
+ - feat: use the default configuration packaged with otterdog when no `base_template` is configured, without fetching or vendoring it ([#825](https://github.com/eclipse-csi/otterdog/issues/825), [#856](https://github.com/eclipse-csi/otterdog/pull/856)).
 
 ### Changed
 
- - chore(sbom): publish the SBOM of the webapp image as `otterdog-webapp` on [sbom.eclipse.org](https://sbom.eclipse.org), with its front-end, and list in both SBOMs the code compiled into Python wheels, e.g. the OpenSSL of `cryptography`; the image no longer contains pip nor the Playwright driver, which the webapp does not use.
+ - chore(sbom): publish the SBOM of the webapp image as `otterdog-webapp` on [sbom.eclipse.org](https://sbom.eclipse.org), with its front-end, and list in both SBOMs the code compiled into Python wheels, e.g. the OpenSSL of `cryptography`; the image no longer contains pip nor the Playwright driver, which the webapp does not use ([#981](https://github.com/eclipse-csi/otterdog/pull/981)).
 
 ### Fixed
 
- - fix(web): explain how to retry PR validation when a server error prevents Otterdog from setting the pending commit status. ([#987](https://github.com/eclipse-csi/otterdog/pull/987))
+ - fix(web): explain how to retry PR validation when a server error prevents Otterdog from setting the pending commit status ([#987](https://github.com/eclipse-csi/otterdog/pull/987)).
  - fix(webapp): keep working when Redis drops a connection or restarts: its commands are retried and give up after a few seconds on a node that does not answer, a task whose failure cannot be reported is recorded as failed instead of finished, and the leases that let a single worker run `/internal/init`, `/internal/check`, the refresh of the pull request statistics or an update of the auto-merge status are kept in MongoDB, so that a restart of Redis no longer lets a second worker start the same work ([#986](https://github.com/eclipse-csi/otterdog/pull/986)).
- - fix(rest): read all app installations of an organization: `import`, `plan`, `apply` and the app commands no longer fail with `'NoneType' object is not subscriptable` when GitHub returns `null` entries in the list of installations, and apps beyond the first 30 installations are resolved by name in rulesets and actions policies.
-
-### Added
-
- - feat(jsonnet): resolve imports of the defaults packaged with otterdog and open shared Playground snippets that use those imports ([#825](https://github.com/eclipse-csi/otterdog/issues/825)).
- - feat: use the default configuration packaged with otterdog when no `base_template` is configured, without fetching or vendoring it ([#825](https://github.com/eclipse-csi/otterdog/issues/825), [#856](https://github.com/eclipse-csi/otterdog/pull/856)).
-
+ - fix(rest): wait up to 60 seconds for GitHub to process the attachment of a code security configuration: when an `apply` attached it to several repositories, a repository whose attachment took longer than 10 seconds failed, and its other settings were not applied ([#978](https://github.com/eclipse-csi/otterdog/pull/978)).
+ - fix(rest): read all app installations of an organization: `import`, `plan`, `apply` and the app commands no longer fail with `'NoneType' object is not subscriptable` when GitHub returns `null` entries in the list of installations, and apps beyond the first 30 installations are resolved by name in rulesets and actions policies ([#996](https://github.com/eclipse-csi/otterdog/pull/996)).
 
 ## [1.9.0] - 30/11/2026
 
