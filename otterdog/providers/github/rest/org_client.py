@@ -736,10 +736,18 @@ class OrgClient(RestClient):
         _logger.debug("retrieving app installations for org '%s'", org_id)
 
         try:
-            response = await self.requester.request_json("GET", f"/orgs/{org_id}/installations")
-            return response["installations"]
+            installations = await self.requester.request_paged_json(
+                "GET", f"/orgs/{org_id}/installations", entries_key="installations"
+            )
         except GitHubException as ex:
             raise RuntimeError(f"failed getting app installations for org '{org_id}':\n{ex}") from ex
+
+        # GitHub may return null entries in the list, which carry no data; they are included in its total_count,
+        # but the web UI does not show them.
+        if null_entries := sum(1 for installation in installations if installation is None):
+            _logger.debug("skipping %d null app installation entries for org '%s'", null_entries, org_id)
+
+        return [installation for installation in installations if installation is not None]
 
     async def get_workflow_settings(self, org_id: str, included_keys: set[str] | None = None) -> dict[str, Any]:
         _logger.debug("retrieving workflow settings for org '%s'", org_id)
