@@ -68,6 +68,15 @@ class InstallAppOperation(Operation):
                         return 0
 
                 org_int_id = str(await rest_api.org.get_id(github_id))
+
+            # an app is installed in the web UI, logged in as the bot account, whose login is only needed now
+            try:
+                credentials = self.get_credentials(org_config)
+            except RuntimeError as e:
+                self.printer.print_error(f"invalid credentials\n{e!s}")
+                return 1
+
+            async with GitHubProvider(credentials) as provider:
                 await provider.web_client.install_github_app(org_int_id, self.app_slug)
 
             self.printer.println("app installed.")

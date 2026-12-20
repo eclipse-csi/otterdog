@@ -58,17 +58,30 @@ class UninstallAppOperation(Operation):
                 return 1
 
             async with GitHubProvider(credentials) as provider:
-                rest_api = provider.rest_api
+                current_app_installations = await provider.rest_api.org.get_app_installations(github_id)
 
-                current_app_installations = await rest_api.org.get_app_installations(github_id)
-                for app_installation in current_app_installations:
-                    installed_app_slug = app_installation["app_slug"]
-                    if installed_app_slug == self.app_slug:
-                        installation_id = app_installation["id"]
-                        await provider.web_client.uninstall_github_app(github_id, installation_id)
-                        self.printer.println("uninstalled app.")
-                        return 0
+            installation_id = next(
+                (
+                    app_installation["id"]
+                    for app_installation in current_app_installations
+                    if app_installation["app_slug"] == self.app_slug
+                ),
+                None,
+            )
+            if installation_id is None:
+                return 0
 
+            # an app is uninstalled in the web UI, logged in as the bot account, whose login is only needed now
+            try:
+                credentials = self.get_credentials(org_config)
+            except RuntimeError as e:
+                self.printer.print_error(f"invalid credentials\n{e!s}")
+                return 1
+
+            async with GitHubProvider(credentials) as provider:
+                await provider.web_client.uninstall_github_app(github_id, installation_id)
+
+            self.printer.println("uninstalled app.")
             return 0
         finally:
             self.printer.level_down()
