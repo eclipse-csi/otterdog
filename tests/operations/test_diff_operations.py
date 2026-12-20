@@ -759,3 +759,61 @@ async def test_apply_without_delete_filter_deletes_the_resources_of_a_renamed_re
     assert client.update_repo.await_args.args[2]["name"] == "new-name"
     client.delete_repo_variable.assert_awaited_once_with("test-org", "new-name", "REPO_VARIABLE")
     client.delete_environment_variable.assert_awaited_once_with("test-org", "new-name", "prod", "ENV_VARIABLE")
+
+
+async def test_delete_filter_treats_a_repository_to_unarchive_as_still_archived(tmp_path, monkeypatch):
+    """
+    Given a live archived repository with a branch protection rule and a variable, and a configuration that
+    unarchives it and removes both,
+    when `apply --delete-resources --delete-filter repo_variable --delete-filter branch_protection_rule` runs,
+    then only the selected deletions are applied: the unarchiving is a change, not a deletion, so the filter skips
+    it, no `update_repo` is sent, and the repository stays archived. The deletions therefore have to work on an
+    archived repository:
+    - the variable is deleted. Observed (test organization, 2026-12-19): DELETE of a variable of an archived
+      repository → 204.
+    - the branch protection rule is not deleted. Observed: deleteBranchProtectionRule on an archived repository →
+      GraphQL error "Repository is archived".
+    """
+    # Given
+    org_config = _create_org_config(tmp_path, with_config_files=True, base_differs=False)
+    base_file = Path(f"{org_config.jsonnet_config.org_config_file}-BASE")
+    current_data = json.loads(base_file.read_text(encoding="utf-8"))
+    bpr = json.loads((Path(__file__).parents[1] / "models" / "resources" / "otterdog-bpr.json").read_text("utf-8"))
+    current_data["repositories"][0].update(
+        archived=True,
+        branch_protection_rules=[bpr],
+        variables=[{"name": "REPO_VARIABLE", "value": "repo"}],
+    )
+    base_file.write_text(json.dumps(current_data), encoding="utf-8")
+    current_org = GitHubOrganization.load_from_file(org_config.github_id, str(base_file))
+
+    operation = ApplyOperation(
+        True,
+        True,
+        "*",
+        False,
+        False,
+        False,
+        "",
+        True,
+        delete_filter=_selectors("repo_variable", "branch_protection_rule"),
+    )
+    client = pretend.stub(
+        close=AsyncMock(),
+        update_repo=AsyncMock(),
+        delete_repo_variable=AsyncMock(),
+        delete_branch_protection_rule=AsyncMock(),
+        get_skipped_repository_reason=lambda org_id, repo_name: None,
+    )
+    _initialize_operation(operation, monkeypatch, StringIO(), client, current_org)
+
+    # When
+    assert await operation.execute(org_config) == 0
+
+    # Then
+    # the unarchiving is not a deletion, so the delete filter skips it
+    client.update_repo.assert_not_awaited()
+    # GitHub accepts the deletion of a variable of an archived repository
+    client.delete_repo_variable.assert_awaited_once_with("test-org", ".eclipsefdn-private", "REPO_VARIABLE")
+    # GitHub rejects the deletion of a branch protection rule of an archived repository
+    client.delete_branch_protection_rule.assert_not_awaited()
