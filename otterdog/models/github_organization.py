@@ -569,10 +569,10 @@ class GitHubOrganization:
         for codespaces_secret in self.codespaces_secrets:
             codespaces_secret.validate(context, self)
 
-        if len(self.rulesets) > 0 and not enterprise_plan:
+        if len(self.rulesets) > 0 and self.settings.plan == "free":
             context.add_failure(
                 FailureType.ERROR,
-                f"use of organization rulesets requires an 'enterprise' plan, while this organization is "
+                f"use of organization rulesets requires at least GitHub Team billing, while this organization is "
                 f"currently on a '{self.settings.plan}' plan.",
             )
         else:

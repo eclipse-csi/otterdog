@@ -99,10 +99,18 @@ The surprises of `plan` and `apply`, which are not messages, are at the [end of 
 
 ## Organization and teams
 
-??? failure "A feature requires the enterprise plan"
+??? failure "Organization rulesets require at least GitHub Team"
 
-    `use of organization rulesets requires an 'enterprise' plan, while this organization is currently on a '<plan>'
-    plan.`
+    `use of organization rulesets requires at least GitHub Team billing, while this organization is currently on a
+    'free' plan.`
+
+    **Cause**: GitHub provides organization rulesets with GitHub Team and GitHub Enterprise only.
+
+    **Fix**: use [repository rulesets](../../reference/organization/repository/ruleset.md) instead, which GitHub
+    Free provides for public repositories. If the organization is on a paid plan, set the read-only property `plan`
+    of its settings to that plan, `plan: "team"` or `plan: "enterprise"`: `apply` does not change the billing plan.
+
+??? failure "A feature requires the enterprise plan"
 
     `use of organization roles requires an 'enterprise' plan, while this organization is currently on a '<plan>'
     plan.`
@@ -111,12 +119,10 @@ The surprises of `plan` and `apply`, which are not messages, are at the [end of 
 
     `enabling 'members_can_create_private_pages' requires an 'enterprise' plan.`
 
-    **Cause**: these features are only available for organizations on the `enterprise` plan. otterdog only accepts
-    organization rulesets with this plan, although GitHub also provides them with GitHub Team.
+    **Cause**: these features are only available for organizations on the `enterprise` plan.
 
     **Fix**:
 
-    - organization rulesets: use repository rulesets instead, see [Organization-wide rulesets](organization-rulesets.md)
     - `evaluate` of a ruleset: use `disabled` to prepare a ruleset without enforcing it, see
       [Prepare a ruleset before enforcing it](organization-rulesets.md#prepare-a-ruleset-before-enforcing-it)
     - `evaluate` of an actions policy: start with the repositories whose workflows are known, see
