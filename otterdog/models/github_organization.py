@@ -503,6 +503,56 @@ class GitHubOrganization:
                 else:
                     defaults_by_visibility[visibility] = configuration.name
 
+    def _validate_repository_names(self, context: ValidationContext) -> None:
+        """
+        Reports a name or alias of a repository that another repository also uses, in any case: repository names are
+        case-insensitive on GitHub, so both would designate the same repository. Two names are an error, as GitHub
+        cannot hold both repositories, and so is an alias that is exactly another name or alias, which otterdog cannot
+        match to live repositories. An alias that differs in case is a warning, as it can record a former name that
+        another repository uses now.
+        """
+        # every use of each name in lower case: the repository, the name as written, whether it is its name
+        uses_by_name: dict[str, list[tuple[Repository, str, bool]]] = {}
+        for repo in self.repositories:
+            for index, name in enumerate(repo.get_all_names()):
+                uses_by_name.setdefault(name.lower(), []).append((repo, name, index == 0))
+
+        for uses in uses_by_name.values():
+            named = [use for use in uses if use[2]]
+            for repo, name, _ in named[1:]:
+                context.add_failure(
+                    FailureType.ERROR,
+                    f"{repo.get_model_header()} has the name '{name}', as does repository '{named[0][1]}', while "
+                    f"repository names are case-insensitive on GitHub: both designate the same repository.",
+                )
+
+            for repo, alias, is_name in uses:
+                # a repository renamed to another case of its name keeps its former name as an alias
+                others = [use for use in uses if use[0] is not repo]
+                if is_name or len(others) == 0:
+                    continue
+
+                # the same name in the same case first, which `plan` cannot match, then a name rather than an alias
+                exact = [use for use in others if use[1] == alias]
+                other_repo, other_name, other_is_name = max(exact or others, key=lambda use: use[2])
+                if other_is_name:
+                    other = f"repository '{other_name}'"
+                else:
+                    other = f"the alias '{other_name}' of repository '{other_repo.name}'"
+                if len(exact) > 0:
+                    context.add_failure(
+                        FailureType.ERROR,
+                        f"{repo.get_model_header()} has the alias '{alias}', which is also {other}: remove the alias "
+                        f"if it records a former name.",
+                    )
+                else:
+                    context.add_failure(
+                        FailureType.WARNING,
+                        f"{repo.get_model_header()} has the alias '{alias}', which designates the same repository as "
+                        f"{other}, as repository names are case-insensitive on GitHub: remove the alias if it records "
+                        f"a former name.",
+                    )
+
     async def validate(
         self,
         config: OtterdogConfig,
@@ -586,6 +636,8 @@ class GitHubOrganization:
 
         for policy in self.actions_policies:
             policy.validate(context, self)
+
+        self._validate_repository_names(context)
 
         # Run synchronous validations and collect repos needing API code scanning validation
         repos_needing_codescaning_language_validation = []
