@@ -13,6 +13,7 @@ import fnmatch
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from jsonbender import F, K, OptionalS  # type: ignore
+from rich.markup import escape
 
 from otterdog.models import FailureType, LivePatch, LivePatchType, ValidationContext
 from otterdog.models.ruleset import Ruleset
@@ -60,7 +61,7 @@ class OrganizationRuleset(Ruleset):
                 )
 
         repositories = cast("GitHubOrganization", context.root_object).repositories
-        all_repo_names = (x.name for x in repositories)
+        all_repo_names = [x.name for x in repositories]
 
         if is_set_and_valid(self.include_repo_names):
             for repo_name_pattern in self.include_repo_names:
@@ -70,7 +71,7 @@ class OrganizationRuleset(Ruleset):
                     context.add_failure(
                         FailureType.WARNING,
                         f"{self.get_model_header(parent_object)} has an 'include_repo_names' pattern "
-                        f"'{repo_name_pattern}' that does not match any existing repository",
+                        f"'{escape(repo_name_pattern)}' that does not match any existing repository",
                     )
 
         if is_set_and_valid(self.exclude_repo_names):
@@ -81,19 +82,20 @@ class OrganizationRuleset(Ruleset):
                     context.add_failure(
                         FailureType.WARNING,
                         f"{self.get_model_header(parent_object)} has an 'exclude_repo_names' pattern "
-                        f"'{repo_name_pattern}' that does not match any existing repository",
+                        f"'{escape(repo_name_pattern)}' that does not match any existing repository",
                     )
 
         if is_set_and_valid(self.protect_repo_names):
+            # a repository has to match an included pattern to be targeted, whatever the excluded ones
             if (
                 self.protect_repo_names is True
+                and is_set_and_valid(self.include_repo_names)
                 and len(self.include_repo_names) == 0
-                and len(self.exclude_repo_names) == 0
             ):
                 context.add_failure(
                     FailureType.WARNING,
                     f"{self.get_model_header(parent_object)} has 'protect_repo_names' set to "
-                    f"'{self.protect_repo_names}' but 'include_repo_names' and 'exclude_repo_names' are empty.",
+                    f"'{self.protect_repo_names}' but 'include_repo_names' is empty.",
                 )
 
     @classmethod
