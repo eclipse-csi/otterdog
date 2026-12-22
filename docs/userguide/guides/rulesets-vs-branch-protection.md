@@ -69,8 +69,8 @@ orgs.newOrg('my-project', 'my-org') {
 }
 ```
 
-1. Read-only property that reflects the billing plan of the organization. Otterdog currently only accepts
-   organization rulesets for organizations on the `enterprise` plan.
+1. Read-only property that reflects the billing plan of the organization. Otterdog does not accept organization
+   rulesets for organizations on the `free` plan.
 2. The baseline blocks force pushes and deletions of the default branch in all repositories.
 
 ## Availability by GitHub plan
