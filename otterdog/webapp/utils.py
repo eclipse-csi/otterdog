@@ -14,7 +14,8 @@ from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from logging import getLogger
-from typing import cast
+from typing import NamedTuple, cast
+from urllib.parse import quote
 
 import yaml
 from quart import Quart, current_app
@@ -224,7 +225,7 @@ async def _load_otterdog_config(ref: str | None = None) -> OtterdogConfig:
 
     logger.info(
         f"loading otterdog config from url "
-        f"'https://github.com/{config_file_owner}/{config_file_repo}/blob/main/{config_file_path}'"
+        f"'https://github.com/{config_file_owner}/{config_file_repo}/blob/{ref or 'HEAD'}/{config_file_path}'"
     )
 
     async with RestApi(token_auth(current_app.config["OTTERDOG_CONFIG_TOKEN"].strip()), get_github_cache()) as rest_api:
@@ -244,41 +245,63 @@ async def refresh_global_policies(sha: str | None = None) -> list[Policy]:
     return _GLOBAL_POLICIES
 
 
-async def _load_global_policies(ref: str | None = None) -> list[Policy]:
+class _GlobalFile(NamedTuple):
+    """A YAML file of the configuration repository that defines a global policy or blueprint."""
+
+    path: str
+    url: str
+    content: str
+
+
+async def _get_global_files(directory: str, ref: str | None) -> list[_GlobalFile]:
+    """
+    Reads the YAML files of a directory of the configuration repository at the given ref, or on the default branch
+    without one.
+    """
     config_file_owner = current_app.config["OTTERDOG_CONFIG_OWNER"]
     config_file_repo = current_app.config["OTTERDOG_CONFIG_REPO"]
-    config_file_path = "policies"
 
     logger.info(
-        f"loading global policies from url "
-        f"'https://github.com/{config_file_owner}/{config_file_repo}/blob/main/{config_file_path}'"
+        f"loading global {directory} from url "
+        f"'https://github.com/{config_file_owner}/{config_file_repo}/tree/{ref or 'HEAD'}/{directory}'"
     )
 
-    policies = {}
+    files = []
 
     async with RestApi(token_auth(current_app.config["OTTERDOG_CONFIG_TOKEN"].strip()), get_github_cache()) as rest_api:
         try:
-            entries = await rest_api.content.get_content_object(
-                config_file_owner, config_file_repo, config_file_path, ref
-            )
+            entries = await rest_api.content.get_content_object(config_file_owner, config_file_repo, directory, ref)
         except RuntimeError:
             entries = []
+
+        if len(entries) > 0:
+            default_branch = await rest_api.repo.get_default_branch(config_file_owner, config_file_repo)
 
         for entry in entries:
             path = entry["path"]
             if is_yaml_file(path):
                 content = await rest_api.content.get_content(config_file_owner, config_file_repo, path, ref)
-                try:
-                    # TODO: do not hardcode the path to the default branch
-                    policy_path = f"https://github.com/{config_file_owner}/{config_file_repo}/blob/main/{path}"
-                    policy = read_policy(policy_path, yaml.safe_load(content))
+                # links to the file on the default branch, not at the loaded ref: the link of a blueprint is also the
+                # `blueprint_url` that it renders, which must not change with every push
+                url = f"https://github.com/{config_file_owner}/{config_file_repo}/blob/{quote(default_branch)}/{path}"
+                files.append(_GlobalFile(path, url, content))
 
-                    if policy.type in policies:
-                        logger.error(f"duplicate global policy with type '{policy.type}' in path '{path}', skipping")
-                    else:
-                        policies[policy.type] = policy
-                except (ValueError, RuntimeError) as e:
-                    logger.error(f"failed reading global policy from path '{path}'", exc_info=e)
+    return files
+
+
+async def _load_global_policies(ref: str | None = None) -> list[Policy]:
+    policies = {}
+
+    for file in await _get_global_files("policies", ref):
+        try:
+            policy = read_policy(file.url, yaml.safe_load(file.content))
+
+            if policy.type in policies:
+                logger.error(f"duplicate global policy with type '{policy.type}' in path '{file.path}', skipping")
+            else:
+                policies[policy.type] = policy
+        except (ValueError, RuntimeError) as e:
+            logger.error(f"failed reading global policy from path '{file.path}'", exc_info=e)
 
     return list(policies.values())
 
@@ -290,42 +313,18 @@ async def refresh_global_blueprints(sha: str | None = None) -> list[Blueprint]:
 
 
 async def _load_global_blueprints(ref: str | None = None) -> list[Blueprint]:
-    config_file_owner = current_app.config["OTTERDOG_CONFIG_OWNER"]
-    config_file_repo = current_app.config["OTTERDOG_CONFIG_REPO"]
-    config_file_path = "blueprints"
-
-    logger.info(
-        f"loading global blueprints from url "
-        f"'https://github.com/{config_file_owner}/{config_file_repo}/blob/main/{config_file_path}'"
-    )
-
     blueprints = {}
 
-    async with RestApi(token_auth(current_app.config["OTTERDOG_CONFIG_TOKEN"].strip()), get_github_cache()) as rest_api:
+    for file in await _get_global_files("blueprints", ref):
         try:
-            entries = await rest_api.content.get_content_object(
-                config_file_owner, config_file_repo, config_file_path, ref
-            )
-        except RuntimeError:
-            entries = []
+            blueprint = read_blueprint(file.url, yaml.safe_load(file.content))
 
-        for entry in entries:
-            path = entry["path"]
-            if is_yaml_file(path):
-                content = await rest_api.content.get_content(config_file_owner, config_file_repo, path, ref)
-                try:
-                    # TODO: do not hardcode the path to the default branch
-                    blueprint_path = f"https://github.com/{config_file_owner}/{config_file_repo}/blob/main/{path}"
-                    blueprint = read_blueprint(blueprint_path, yaml.safe_load(content))
-
-                    if blueprint.type in blueprints:
-                        logger.error(
-                            f"duplicate global blueprint with type '{blueprint.type}' in path '{path}', skipping"
-                        )
-                    else:
-                        blueprints[blueprint.type] = blueprint
-                except (ValueError, RuntimeError) as e:
-                    logger.error(f"failed reading global blueprint from path '{path}'", exc_info=e)
+            if blueprint.type in blueprints:
+                logger.error(f"duplicate global blueprint with type '{blueprint.type}' in path '{file.path}', skipping")
+            else:
+                blueprints[blueprint.type] = blueprint
+        except (ValueError, RuntimeError) as e:
+            logger.error(f"failed reading global blueprint from path '{file.path}'", exc_info=e)
 
     return list(blueprints.values())
 

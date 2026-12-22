@@ -12,6 +12,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from pretend import stub
 
 from otterdog.webapp import utils
@@ -119,7 +120,10 @@ async def test_describe_approval_teams_with_multiple_patterns(app):
         assert await describe_approval_teams(None) == "a team matching patterns 'project-leads$' or '.*-committers$'"
 
 
-async def test_global_policies_skip_a_retired_policy_type(app, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "default_branch, branch_in_url", [("main", "main"), ("develop", "develop"), ("release#1", "release%231")]
+)
+async def test_global_policies_skip_a_retired_policy_type(app, monkeypatch, caplog, default_branch, branch_in_url):
     files = {
         # the retired policy comes first, the policy after it is lost if it stops the loading
         "policies/dependency_track_upload.yml": (
@@ -139,9 +143,15 @@ async def test_global_policies_skip_a_retired_policy_type(app, monkeypatch, capl
     async def get_content(owner, repo, path, ref=None):
         return files[path]
 
+    async def get_default_branch(owner, repo):
+        return default_branch
+
     @contextlib.asynccontextmanager
     async def rest_api(auth_strategy, cache_strategy):
-        yield stub(content=stub(get_content_object=get_content_object, get_content=get_content))
+        yield stub(
+            content=stub(get_content_object=get_content_object, get_content=get_content),
+            repo=stub(get_default_branch=get_default_branch),
+        )
 
     monkeypatch.setattr(utils, "RestApi", rest_api)
     monkeypatch.setattr(utils, "get_github_cache", lambda: None)
@@ -153,12 +163,56 @@ async def test_global_policies_skip_a_retired_policy_type(app, monkeypatch, capl
     (policy,) = policies
     assert isinstance(policy, MacOSLargeRunnersUsagePolicy)
     assert policy.allowed is False
-    assert policy.path == "https://github.com/dummy-owner/dummy-repo/blob/main/policies/macos_large_runners.yml"
+    # the link names the default branch of the repository, not `main`, encoded for a URL
+    assert (
+        policy.path
+        == f"https://github.com/dummy-owner/dummy-repo/blob/{branch_in_url}/policies/macos_large_runners.yml"
+    )
 
     (record,) = caplog.records
     assert record.name == "otterdog.webapp.utils"
     assert record.getMessage() == "failed reading global policy from path 'policies/dependency_track_upload.yml'"
     assert isinstance(record.exc_info[1], ValueError)
+
+
+@pytest.mark.parametrize(
+    "default_branch, branch_in_url", [("main", "main"), ("develop", "develop"), ("release#1", "release%231")]
+)
+async def test_global_blueprints_link_to_the_default_branch_of_the_repository(
+    app, monkeypatch, default_branch, branch_in_url
+):
+    """
+    Given a global blueprint in a configuration repository with the default branch `main` or another one
+    When the global blueprints are loaded at the commit of a push
+    Then the blueprint links to its file on the default branch, not at that commit: the link is also the
+    `blueprint_url` that blueprints render, which stays the same from one push to the next, and for `main` as before
+    """
+    blueprint = "id: readme\ntype: required_file\nconfig:\n  files:\n    - path: README.md\n      content: x\n"
+
+    async def get_content_object(owner, repo, path, ref=None):
+        assert (owner, repo, path, ref) == ("dummy-owner", "dummy-repo", "blueprints", "abc123")
+        return [{"path": "blueprints/readme.yml"}]
+
+    async def get_content(owner, repo, path, ref=None):
+        return blueprint
+
+    async def get_default_branch(owner, repo):
+        return default_branch
+
+    @contextlib.asynccontextmanager
+    async def rest_api(auth_strategy, cache_strategy):
+        yield stub(
+            content=stub(get_content_object=get_content_object, get_content=get_content),
+            repo=stub(get_default_branch=get_default_branch),
+        )
+
+    monkeypatch.setattr(utils, "RestApi", rest_api)
+    monkeypatch.setattr(utils, "get_github_cache", lambda: None)
+
+    async with app.app_context():
+        (loaded,) = await utils._load_global_blueprints("abc123")
+
+    assert loaded.path == f"https://github.com/dummy-owner/dummy-repo/blob/{branch_in_url}/blueprints/readme.yml"
 
 
 class _RedisHashes:
