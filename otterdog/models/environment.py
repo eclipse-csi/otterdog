@@ -26,6 +26,7 @@ from otterdog.models import (
 from otterdog.utils import (
     Change,
     IndentingPrinter,
+    escape_value,
     expect_type,
     is_set_and_valid,
     is_unset,
@@ -139,7 +140,7 @@ class Environment(ModelObject):
                     FailureType.WARNING,
                     f"{self.get_model_header(parent_object)} has 'deployment_branch_policy' set to "
                     f"'{self.deployment_branch_policy}', "
-                    f"but 'branch_policies' is set to '{self.branch_policies}', setting will be ignored.",
+                    f"but 'branch_policies' is set to '{escape_value(str(self.branch_policies))}', setting will be ignored.",
                 )
 
         for secret in self.secrets:

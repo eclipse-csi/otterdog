@@ -19,6 +19,7 @@ from otterdog.utils import (
     UNSET,
     Change,
     IndentingPrinter,
+    escape_value,
     is_set_and_valid,
     write_patch_object_as_json,
 )
@@ -135,7 +136,7 @@ class WorkflowSettings(EmbeddedModelObject, abc.ABC):
                     FailureType.WARNING,
                     f"{parent_object.get_model_header()} has 'workflows.allowed_actions' set to "
                     f"'{self.allowed_actions}', "
-                    f"but 'allow_action_patterns' is set to '{self.allow_action_patterns}', "
+                    f"but 'allow_action_patterns' is set to '{escape_value(str(self.allow_action_patterns))}', "
                     f"setting will be ignored.",
                 )
 
