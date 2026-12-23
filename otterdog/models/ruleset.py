@@ -27,6 +27,7 @@ from otterdog.utils import (
     UNSET,
     IndentingPrinter,
     associate_by_key,
+    escape_value,
     is_different_ignoring_order,
     is_set_and_present,
     is_set_and_valid,
@@ -473,7 +474,7 @@ class CodeScanningSettings(EmbeddedModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{parent_object.get_model_header()} has 'required_code_scanning.code_scanning_tools' "
-                    f"containing value '{tool}' while only values of format "
+                    f"containing value '{escape_value(tool)}' while only values of format "
                     f"'tool:security_alerts_threshold:alerts_threshold' are allowed.",
                 )
                 continue
@@ -483,8 +484,8 @@ class CodeScanningSettings(EmbeddedModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{parent_object.get_model_header()} has 'required_code_scanning.code_scanning_tools' "
-                    f"containing value '{tool}' with a security alerts threshold of value "
-                    f"'{security_alerts_threshold}', while only values "
+                    f"containing value '{escape_value(tool)}' with a security alerts threshold of value "
+                    f"'{escape_value(security_alerts_threshold)}', while only values "
                     f"({_quoted(self.VALID_SECURITY_ALERTS_THRESHOLDS)}) are allowed.",
                 )
 
@@ -492,7 +493,8 @@ class CodeScanningSettings(EmbeddedModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{parent_object.get_model_header()} has 'required_code_scanning.code_scanning_tools' "
-                    f"containing value '{tool}' with an alerts threshold of value '{alerts_threshold}', "
+                    f"containing value '{escape_value(tool)}' with an alerts threshold of value "
+                    f"'{escape_value(alerts_threshold)}', "
                     f"while only values ({_quoted(self.VALID_ALERTS_THRESHOLDS)}) are allowed.",
                 )
 
@@ -639,14 +641,15 @@ class WorkflowsSettings(EmbeddedModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{parent_object.get_model_header()} has 'required_workflows.workflows' containing value "
-                    f"'{workflow}' whose repository with id '{unresolved.group('repository_id')}' could not be "
+                    f"'{escape_value(workflow)}' whose repository with id '{unresolved.group('repository_id')}' could not be "
                     f"resolved, while a repository must be referenced by its full name 'owner/repository'.",
                 )
             elif (match := self._WORKFLOW_PATTERN.match(workflow)) is None:
                 context.add_failure(
                     FailureType.ERROR,
                     f"{parent_object.get_model_header()} has 'required_workflows.workflows' containing value "
-                    f"'{workflow}' while only values of format 'owner/repository:path[@ref][#sha]' are allowed, "
+                    f"'{escape_value(workflow)}' while only values of format "
+                    f"'owner/repository:path\\[@ref]\\[#sha]' are allowed, "
                     f"'%', '@' and '#' being written '%25', '%40' and '%23' in a path or a ref.",
                 )
             elif not match.group("path").endswith((".yml", ".yaml")):
@@ -654,7 +657,8 @@ class WorkflowsSettings(EmbeddedModelObject):
                 context.add_failure(
                     FailureType.WARNING,
                     f"{parent_object.get_model_header()} has 'required_workflows.workflows' containing value "
-                    f"'{workflow}' whose path '{match.group('path')}' is not a workflow file '.yml' or '.yaml', "
+                    f"'{escape_value(workflow)}' whose path '{escape_value(match.group('path'))}' is not a workflow file "
+                    f"'.yml' or '.yaml', "
                     f"'@' and '#' being written '%40' and '%23' in a path.",
                 )
 
@@ -1044,13 +1048,13 @@ class Ruleset(ModelObject, abc.ABC):
                     context.add_failure(
                         FailureType.ERROR,
                         f"{self.get_model_header(parent_object)} has an invalid 'include_refs' pattern "
-                        f"'{ref}', while only values ('refs/heads/*', '~DEFAULT_BRANCH', '~ALL') are allowed",
+                        f"'{escape_value(ref)}', while only values ('refs/heads/*', '~DEFAULT_BRANCH', '~ALL') are allowed",
                     )
                 elif self.target == "tag" and not valid_tag_condition_pattern(ref):
                     context.add_failure(
                         FailureType.ERROR,
                         f"{self.get_model_header(parent_object)} has an invalid 'include_refs' pattern "
-                        f"'{ref}', while only values ('refs/tags/*', '~ALL') are allowed",
+                        f"'{escape_value(ref)}', while only values ('refs/tags/*', '~ALL') are allowed",
                     )
 
         if is_set_and_valid(self.exclude_refs):
@@ -1059,13 +1063,13 @@ class Ruleset(ModelObject, abc.ABC):
                     context.add_failure(
                         FailureType.ERROR,
                         f"{self.get_model_header(parent_object)} has an invalid 'exclude_refs' pattern "
-                        f"'{ref}', while only values ('refs/heads/*', '~DEFAULT_BRANCH', '~ALL') are allowed",
+                        f"'{escape_value(ref)}', while only values ('refs/heads/*', '~DEFAULT_BRANCH', '~ALL') are allowed",
                     )
                 elif self.target == "tag" and not valid_tag_condition_pattern(ref):
                     context.add_failure(
                         FailureType.ERROR,
                         f"{self.get_model_header(parent_object)} has an invalid 'exclude_refs' pattern "
-                        f"'{ref}', while only values ('refs/tags/*', '~ALL') are allowed",
+                        f"'{escape_value(ref)}', while only values ('refs/tags/*', '~ALL') are allowed",
                     )
 
         # if 'requires_deployments' is disabled, issue a warning if required_deployment_environments is non-empty.
@@ -1078,7 +1082,7 @@ class Ruleset(ModelObject, abc.ABC):
                 FailureType.WARNING,
                 f"{self.get_model_header(parent_object)} has "
                 f"'requires_deployments' disabled but 'required_deployment_environments' is set to "
-                f"'{self.required_deployment_environments}', setting will be ignored.",
+                f"'{escape_value(str(self.required_deployment_environments))}', setting will be ignored.",
             )
 
         if self.requires_deployments is True and len(self.required_deployment_environments) > 0:
@@ -1090,7 +1094,7 @@ class Ruleset(ModelObject, abc.ABC):
                     context.add_failure(
                         FailureType.ERROR,
                         f"{self.get_model_header(parent_object)} requires deployment environment "
-                        f"'{env_name}' which is not defined in the repository itself.",
+                        f"'{escape_value(env_name)}' which is not defined in the repository itself.",
                     )
 
         self._validate_push_rules(context, parent_object)
@@ -1147,7 +1151,8 @@ class Ruleset(ModelObject, abc.ABC):
                 context.add_failure(
                     FailureType.WARNING,
                     f"{self.get_model_header(parent_object)} has '{exceptions_key}' set to "
-                    f"'{self.__getattribute__(exceptions_key)}' but '{rule_key}' is not set, setting will be ignored.",
+                    f"'{escape_value(str(self.__getattribute__(exceptions_key)))}' but '{rule_key}' is not set, "
+                    "setting will be ignored.",
                 )
 
     def _validate_push_rule_entries(
@@ -1164,7 +1169,7 @@ class Ruleset(ModelObject, abc.ABC):
             if len(value) > self._MAX_PUSH_RULE_ENTRIES:
                 context.add_failure(
                     FailureType.ERROR,
-                    f"{self.get_model_header(parent_object)} has '{key}' containing value '{value}' "
+                    f"{self.get_model_header(parent_object)} has '{key}' containing value '{escape_value(value)}' "
                     f"which is longer than {self._MAX_PUSH_RULE_ENTRIES} characters.",
                 )
 
@@ -1242,7 +1247,10 @@ class Ruleset(ModelObject, abc.ABC):
                 parent_object,
                 self._enterprise_plan_rules,
                 FailureType.WARNING,
-                lambda key: f"has '{key}' set, which requires an 'enterprise' plan, currently using '{plan}' plan.",
+                lambda key: (
+                    f"has '{key}' set, which requires an 'enterprise' plan, "
+                    f"currently using '{escape_value(plan)}' plan."
+                ),
             )
 
     def include_field_for_diff_computation(self, field: dataclasses.Field) -> bool:

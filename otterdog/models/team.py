@@ -29,6 +29,7 @@ from otterdog.utils import (
     UNSET,
     Change,
     IndentingPrinter,
+    escape_value,
     is_set_and_present,
     is_set_and_valid,
     is_unset,
@@ -103,8 +104,8 @@ class Team(ModelObject, abc.ABC):
         ):
             context.add_failure(
                 FailureType.ERROR,
-                f"{self.get_model_header(parent_object)} has 'name' of value '{self.name}', "
-                f"which is not allowed due to exclusion pattern '{context.exclude_teams_pattern.pattern}'.",
+                f"{self.get_model_header(parent_object)} has 'name' of value '{escape_value(self.name)}', "
+                f"which is not allowed due to exclusion pattern '{escape_value(context.exclude_teams_pattern.pattern)}'.",
             )
 
         if is_set_and_valid(self.privacy):
@@ -119,7 +120,7 @@ class Team(ModelObject, abc.ABC):
             context.add_failure(
                 FailureType.ERROR,
                 f"{self.get_model_header(parent_object)} has 'skip_members' enabled, "
-                f"but 'members' is set to {self.members}.",
+                f"but 'members' is set to {escape_value(str(self.members))}.",
             )
 
         if (
@@ -132,7 +133,7 @@ class Team(ModelObject, abc.ABC):
                     context.add_failure(
                         FailureType.ERROR,
                         f"{self.get_model_header(parent_object)} has 'skip_non_organization_members' enabled, "
-                        f"but 'members' contains user '{member}' who is not an organization member.",
+                        f"but 'members' contains user '{escape_value(member)}' who is not an organization member.",
                     )
 
         self._validate_identity_provider(context, parent_object)
@@ -164,7 +165,8 @@ class Team(ModelObject, abc.ABC):
             context.add_failure(
                 FailureType.ERROR,
                 f"{self.get_model_header(parent_object)} is connected to an identity provider group, "
-                f"its members are managed by the identity provider, but 'members' is set to {self.members}.",
+                f"its members are managed by the identity provider, but 'members' is set to "
+                f"{escape_value(str(self.members))}.",
             )
 
         team_sync_ids: set[str] = set()
@@ -174,7 +176,8 @@ class Team(ModelObject, abc.ABC):
             if ts.id in team_sync_ids:
                 context.add_failure(
                     FailureType.ERROR,
-                    f"{self.get_model_header(parent_object)} has 'team_sync' with duplicate group id '{ts.id}'.",
+                    f"{self.get_model_header(parent_object)} has 'team_sync' with duplicate group id "
+                    f"'{escape_value(str(ts.id))}'.",
                 )
             team_sync_ids.add(ts.id)
 

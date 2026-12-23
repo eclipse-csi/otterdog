@@ -24,7 +24,7 @@ from otterdog.models import (
     ModelObject,
     ValidationContext,
 )
-from otterdog.utils import Change, is_set_and_present, is_unset, unwrap
+from otterdog.utils import Change, escape_value, is_set_and_present, is_unset, unwrap
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -74,7 +74,7 @@ class Secret(ModelObject, abc.ABC):
         if self.name != self.name.upper():
             context.add_failure(
                 FailureType.ERROR,
-                f"{self.get_model_header()} has 'name' of value '{self.name}' "
+                f"{self.get_model_header()} has 'name' of value '{escape_value(self.name)}' "
                 "which is not uppercase, while only uppercase names are allowed for secrets.",
             )
 

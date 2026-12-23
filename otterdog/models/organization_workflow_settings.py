@@ -18,7 +18,7 @@ from otterdog.models import (
     ValidationContext,
 )
 from otterdog.models.workflow_settings import WorkflowSettings
-from otterdog.utils import is_set_and_valid
+from otterdog.utils import escape_value, is_set_and_valid
 
 if TYPE_CHECKING:
     from otterdog.providers.github import GitHubProvider
@@ -65,7 +65,8 @@ class OrganizationWorkflowSettings(WorkflowSettings):
                     FailureType.WARNING,
                     f"{parent_object.get_model_header()} has 'enabled_repositories' set to "
                     f"'{self.enabled_repositories}', "
-                    f"but 'selected_repositories' is set to '{self.selected_repositories}', setting will be ignored.",
+                    f"but 'selected_repositories' is set to '{escape_value(str(self.selected_repositories))}', "
+                    "setting will be ignored.",
                 )
 
     @classmethod
