@@ -4312,14 +4312,14 @@ types-setuptools = "*"
 
 [[package]]
 name = "types-chevron"
-version = "0.14.2.20260408"
+version = "0.14.2.20261220"
 description = "Typing stubs for chevron"
 optional = false
 python-versions = ">=3.10"
 groups = ["typing"]
 files = [
-    {file = "types_chevron-0.14.2.20260408-py3-none-any.whl", hash = "sha256:aafc93b53b5ea8f02b16d8e1a8ed52df33b32c3326459602be55e763e5a5137c"},
-    {file = "types_chevron-0.14.2.20260408.tar.gz", hash = "sha256:5c433fb39f1f9f588ebcf0d99f40127859b4b5be96ada5fbfa4355af96ff3aac"},
+    {file = "types_chevron-0.14.2.20261220-py3-none-any.whl", hash = "sha256:beb38fd3c28a5b7cf2fb8de8742cddae9cadcf2d715453ef9feaedf55a264dec"},
+    {file = "types_chevron-0.14.2.20261220.tar.gz", hash = "sha256:d503be5196250dd0296305f8064ea077c3fe81aa885610636f9e473d99587bba"},
 ]
 
 [[package]]
@@ -4800,4 +4800,4 @@ files = [
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4.0"
-content-hash = "23ab087295ee7db73738bd5f1cd8c9353f49b9328b9b72f6fc307c2e3f0ab8d3"
+content-hash = "4768529ef155e4caf8fc0f9d7bddc0725063620778405135000084f6a679658a"
