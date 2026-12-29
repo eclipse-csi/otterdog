@@ -123,7 +123,7 @@ referencing = "^0.37.0"
 
 [tool.poetry.group.typing.dependencies]
 mypy = ">=2.5.0"
-types-colorama = ">=0.4"
+types-colorama = ">=0.4.15.20261216"
 types-requests = ">=2.33.0.20261030"
 types-jsonschema = ">=4.26.0.20261220"
 types-chevron = ">=0.14.2.20261220"
