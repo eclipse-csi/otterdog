@@ -19,7 +19,7 @@ from otterdog.models import Change, FailureType, LivePatch, LivePatchContext
 from otterdog.models.github_organization import GitHubOrganization
 from otterdog.models.organization_ruleset import OrganizationRuleset
 from otterdog.models.repository import Repository
-from otterdog.utils import jsonnet_evaluate_file
+from otterdog.utils import UNSET, jsonnet_evaluate_file
 
 
 class GitHubOrganizationTest(unittest.IsolatedAsyncioTestCase):
@@ -189,6 +189,41 @@ class GitHubOrganizationTest(unittest.IsolatedAsyncioTestCase):
             "while the repository does not yet exist" in message for _, message in context.validation_failures
         )
         assert get_languages_calls == []
+
+    async def _validate_organization_ruleset(self, plan):
+        organization = GitHubOrganization.load_from_file(self.TEST_ORG, self.jsonnet_config.org_config_file)
+        organization.settings.plan = plan
+        organization.add_ruleset(OrganizationRuleset.from_model_data({"name": "main", "target": "branch"}))
+
+        with patch.object(
+            self.jsonnet_config,
+            "default_org_config_for_org_id",
+            return_value=jsonnet_evaluate_file(self.jsonnet_config.org_config_file),
+        ):
+            context = await organization.validate(
+                self.otterdog_config,
+                self.jsonnet_config,
+                pretend.stub(is_supported_secret_provider=lambda _provider: False, get_secret=lambda value: value),
+                None,
+            )
+
+        return context.validation_failures
+
+    async def test_validate_accepts_organization_rulesets_on_team_and_enterprise_plans(self):
+        for plan in ("team", "enterprise"):
+            with self.subTest(plan=plan):
+                assert await self._validate_organization_ruleset(plan) == []
+
+    async def test_validate_accepts_organization_rulesets_with_unknown_plan(self):
+        assert await self._validate_organization_ruleset(UNSET) == []
+
+    async def test_validate_reports_organization_rulesets_on_free_plan(self):
+        message = (
+            "use of organization rulesets requires at least GitHub Team billing, while this organization is "
+            "currently on a 'free' plan."
+        )
+
+        assert await self._validate_organization_ruleset("free") == [(FailureType.ERROR, message)]
 
     def _generate_immutable_releases_settings_changes(self, expected_selected, current_selected, aliases=None):
         expected_org = GitHubOrganization.load_from_file(self.TEST_ORG, self.jsonnet_config.org_config_file)

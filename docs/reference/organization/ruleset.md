@@ -197,7 +197,7 @@ orgs.newWorkflows() {
 - setting a push rule, `required_code_quality` or `required_code_coverage` for an organization on a `free` plan triggers a warning, as they require at least GitHub Team
 - setting a pattern, e.g. `commit_message_pattern`, or `requires_license_compliance_scanning` for an organization on a non `enterprise` plan triggers a warning, as they require GitHub Enterprise
 - setting `required_code_quality`, `required_code_coverage` or `requires_license_compliance_scanning` triggers an error, as they are only supported by repository rulesets
-- defining organization rulesets for an organization on a non `enterprise` plan triggers an error
+- defining organization rulesets for an organization on a `free` plan triggers an error, as they require at least GitHub Team
 
 ## Example usage
 

@@ -8,8 +8,8 @@ change or remove it. This guide shows how to define a baseline for all repositor
 !!! note
 
     GitHub provides organization rulesets with GitHub Team and GitHub Enterprise, see
-    [Availability by GitHub plan](rulesets-vs-branch-protection.md#availability-by-github-plan). Otterdog currently
-    only accepts them for organizations on the `enterprise` plan, `validate` reports them as error for other plans.
+    [Availability by GitHub plan](rulesets-vs-branch-protection.md#availability-by-github-plan). `validate` reports
+    them as an error for organizations on the `free` plan.
     The rules that otterdog supports are the same as for repository rulesets, except the code quality, code
     coverage and license compliance rules that GitHub only supports for repository rulesets, see
     [Otterdog specifics](rulesets-vs-branch-protection.md#otterdog-specifics).
