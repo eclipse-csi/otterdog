@@ -299,6 +299,12 @@ List the previous identifiers of the resource in `aliases`:
 Once the change is applied, `aliases` is no longer needed. You can keep it to record the previous identifiers of the
 resource.
 
+Repository names are case-insensitive on GitHub: validation reports two repositories whose names differ only in case
+as an error, as well as an alias that is exactly the name or alias of another repository. It reports an alias that
+another repository uses in another case as a warning. Remove such an alias once the rename is applied, for example
+when the former name is given to another repository. A repository can still be renamed to another case of its name,
+with its former name in `aliases`.
+
 ### The other resources
 
 The other resources are deleted and created again when their identifier changes. Their settings come from the
