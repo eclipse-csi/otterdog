@@ -11,6 +11,11 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+      # the typeshed stubs mostly change only the date in the 4th segment of their version, which is neither a minor
+      # nor a patch update: they would get a PR each. An update goes to the first group that matches it.
+      python-typing-stubs:
+        patterns:
+          - "types-*"
       python-minor-patch:
         patterns:
           - "*"
