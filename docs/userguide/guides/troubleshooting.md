@@ -394,6 +394,16 @@ The surprises of `plan` and `apply`, which are not messages, are at the [end of 
 
     **Fix**: fix the pattern, see [Target repositories by name](organization-rulesets.md#target-repositories-by-name).
 
+??? warning "An organization ruleset protects the names of no repository"
+
+    `<ruleset> has 'protect_repo_names' set to 'True' but 'include_repo_names' is empty.`
+
+    **Cause**: a repository has to match a pattern of `include_repo_names` to be targeted by an organization ruleset,
+    whatever `exclude_repo_names` holds, so the ruleset targets no repository.
+
+    **Fix**: list the repositories in `include_repo_names`, or use `~ALL` to target all of them, see
+    [Target repositories by name](organization-rulesets.md#target-repositories-by-name).
+
 ??? failure "Push rules on a public repository"
 
     `<ruleset> has 'restricted_file_paths' set, while push rules are only supported by private and internal
