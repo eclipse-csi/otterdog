@@ -39,7 +39,7 @@
     "graphql": "^17.1.0",
     "highlight.js": "^11.13.0",
     "jquery": "^4.1.0",
-    "marked": "^18.4.3",
+    "marked": "^18.4.4",
     "moment": "^2.31.0"
   }
 }
