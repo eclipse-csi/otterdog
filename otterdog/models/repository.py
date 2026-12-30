@@ -157,32 +157,28 @@ class Repository(ModelObject):
         "private_vulnerability_reporting_enabled",
     ]
 
-    _unavailable_fields_in_archived_repos: ClassVar[set[str]] = {
-        "description",
-        "homepage",
-        "allow_auto_merge",
-        "allow_merge_commit",
-        "allow_rebase_merge",
-        "allow_squash_merge",
-        "allow_update_branch",
-        "delete_branch_on_merge",
-        "merge_commit_message",
-        "merge_commit_title",
-        "squash_merge_commit_message",
-        "squash_merge_commit_title",
-        "dependabot_alerts_enabled",
-        "dependabot_security_updates_enabled",
-        "private_vulnerability_reporting_enabled",
-        "secret_scanning",
-        "secret_scanning_push_protection",
-        "code_scanning_default_setup_enabled",
-        "code_scanning_default_query_suite",
-        "code_scanning_default_languages",
-        "has_issues",
-        "has_wiki",
-        "has_projects",
-        "web_commit_signoff_required",
-        "workflows",
+    # An archived repository is read-only. These are the settings and the changes of nested resources that GitHub
+    # still accepts on it, measured on a test organization (#735). While a repository stays archived, otterdog
+    # ignores the differences of everything else, as GitHub rejects them; a setting or nested resource that is not
+    # listed here is ignored until it is shown to be accepted. An accepted change of an environment covers its secrets,
+    # variables and deployment branch policies, which GitHub accepts too.
+    _modifiable_fields_in_archived_repos: ClassVar[set[str]] = {
+        "archived",
+        "topics",
+        "custom_properties",
+        "team_permissions",
+        "code_security_configuration",
+        "immutable_releases_enabled",
+    }
+
+    _modifiable_nested_models_in_archived_repos: ClassVar[dict[str, set[LivePatchType]]] = {
+        "secrets": {LivePatchType.ADD, LivePatchType.CHANGE, LivePatchType.REMOVE},
+        "dependabot_secrets": {LivePatchType.ADD, LivePatchType.CHANGE, LivePatchType.REMOVE},
+        "codespaces_secrets": {LivePatchType.ADD, LivePatchType.CHANGE, LivePatchType.REMOVE},
+        "variables": {LivePatchType.ADD, LivePatchType.CHANGE, LivePatchType.REMOVE},
+        "environments": {LivePatchType.ADD, LivePatchType.CHANGE, LivePatchType.REMOVE},
+        # GitHub rejects new webhooks, but accepts updating and deleting existing ones
+        "webhooks": {LivePatchType.CHANGE, LivePatchType.REMOVE},
     }
 
     _gh_pages_properties: ClassVar[list[str]] = [
@@ -636,7 +632,8 @@ class Repository(ModelObject):
             if len(self.branch_protection_rules) > 0:
                 context.add_failure(
                     FailureType.INFO,
-                    f"{self.get_model_header()} is archived but has branch_protection_rules which will be ignored.",
+                    f"{self.get_model_header()} is archived but has branch_protection_rules,"
+                    " which are ignored while it stays archived.",
                 )
 
         if self.name.lower() == f"{github_id}.github.io".lower():
@@ -967,12 +964,13 @@ class Repository(ModelObject):
         return True
 
     def is_key_valid_for_diff_computation(self, key: str, expected_object: Self) -> bool:
-        # disregard any field that can't be modified on archived repositories
-        # however, when the repo either got archived or unarchived in this operation,
-        # still take these fields into account
-        if self.archived is True and expected_object.archived is True:
-            if key in self._unavailable_fields_in_archived_repos:
-                return False
+        # a repository that is archived or unarchived in this operation is compared in full. A configuration that does
+        # not set `archived` keeps the repository archived, as an unset value is not compared.
+        # A rename is compared although GitHub rejects it on an archived repository, so that the apply of the
+        # configuration that renames it fails. If it were ignored, the webapp, which compares a configuration with the
+        # previous one, would take the new name as applied and send later changes to a name that GitHub does not know.
+        if self.archived is True and expected_object.archived is not False:
+            return key in self._modifiable_fields_in_archived_repos or key == "name"
 
         return True
 
@@ -1641,85 +1639,63 @@ class Repository(ModelObject):
                     )
                 )
 
+        # while the repository stays archived, only the changes of nested resources that GitHub accepts are passed on.
+        # A repository that is archived in this operation is archived last, after the changes of its nested resources,
+        # and a new repository is created unarchived. An archived repository stays archived unless the configuration
+        # sets `archived: false` (an unset value is not compared) and the patch of the repository is applied, which it
+        # is not if only deletions are applied. A new repository created from a template or as a fork is archived while
+        # it is created, as its settings are applied right after, so it counts as staying archived.
+        if current_object is None:
+            stays_archived = coerced_object.archived is True and (
+                is_set_and_present(coerced_object.template_repository)
+                or is_set_and_present(coerced_object.forked_repository)
+            )
+        else:
+            stays_archived = current_object.archived is True and (
+                context.only_deletions or coerced_object.archived is not False
+            )
+
         # the repository that nested resources belong to once the patches are applied, or its current state if only
-        # deletions are applied, e.g. a repository that is renamed keeps its current name
-        children_parent = current_object if context.only_deletions and current_object is not None else coerced_object
-
-        RepositoryWebhook.generate_live_patch_of_list(
-            coerced_object.webhooks,
-            current_object.webhooks if current_object is not None else [],
-            children_parent,
-            context,
-            handler,
+        # deletions are applied or if it stays archived, e.g. a repository that is renamed keeps its current name, as
+        # GitHub does not rename an archived repository
+        children_parent = (
+            current_object
+            if (context.only_deletions or stays_archived) and current_object is not None
+            else coerced_object
         )
 
-        RepositorySecret.generate_live_patch_of_list(
-            coerced_object.secrets,
-            current_object.secrets if current_object is not None else [],
-            children_parent,
-            context,
-            handler,
-        )
+        def accepted_patches_only(accepted_patch_types: set[LivePatchType]) -> LivePatchHandler:
+            def filtered_handler(patch: LivePatch) -> None:
+                if patch.patch_type in accepted_patch_types:
+                    handler(patch)
 
-        RepositoryDependabotSecret.generate_live_patch_of_list(
-            coerced_object.dependabot_secrets,
-            current_object.dependabot_secrets if current_object is not None else [],
-            children_parent,
-            context,
-            handler,
-        )
+            return filtered_handler
 
-        RepositoryCodespacesSecret.generate_live_patch_of_list(
-            coerced_object.codespaces_secrets,
-            current_object.codespaces_secrets if current_object is not None else [],
-            children_parent,
-            context,
-            handler,
-        )
+        nested_models: list[tuple[str, type[ModelObject]]] = [
+            ("webhooks", RepositoryWebhook),
+            ("secrets", RepositorySecret),
+            ("dependabot_secrets", RepositoryDependabotSecret),
+            ("codespaces_secrets", RepositoryCodespacesSecret),
+            ("variables", RepositoryVariable),
+            ("environments", Environment),
+            ("branch_protection_rules", BranchProtectionRule),
+            ("rulesets", RepositoryRuleset),
+            ("actions_policies", RepositoryActionsPolicy),
+        ]
 
-        RepositoryVariable.generate_live_patch_of_list(
-            coerced_object.variables,
-            current_object.variables if current_object is not None else [],
-            children_parent,
-            context,
-            handler,
-        )
+        for field_name, nested_model in nested_models:
+            nested_handler = handler
+            if stays_archived:
+                nested_handler = accepted_patches_only(
+                    cls._modifiable_nested_models_in_archived_repos.get(field_name, set())
+                )
 
-        Environment.generate_live_patch_of_list(
-            coerced_object.environments,
-            current_object.environments if current_object is not None else [],
-            children_parent,
-            context,
-            handler,
-        )
-
-        # only take branch protection rules of non-archive projects into account
-        # if the change to archived happens in this operation, still perform any
-        # other changes, the archiving will be done last.
-        if children_parent.archived is False or changes_object_to_readonly is True:
-            BranchProtectionRule.generate_live_patch_of_list(
-                coerced_object.branch_protection_rules,
-                (current_object.branch_protection_rules if current_object is not None else []),
+            nested_model.generate_live_patch_of_list(
+                getattr(coerced_object, field_name),
+                getattr(current_object, field_name) if current_object is not None else [],
                 children_parent,
                 context,
-                handler,
-            )
-
-            RepositoryRuleset.generate_live_patch_of_list(
-                coerced_object.rulesets,
-                current_object.rulesets if current_object is not None else [],
-                children_parent,
-                context,
-                handler,
-            )
-
-            # archived repositories are read-only, their policies are kept as they are
-            RepositoryActionsPolicy.generate_live_patch_of_list(
-                coerced_object.actions_policies,
-                current_object.actions_policies if current_object is not None else [],
-                children_parent,
-                context,
-                handler,
+                nested_handler,
             )
 
     @staticmethod

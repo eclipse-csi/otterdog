@@ -378,8 +378,15 @@ class Environment(ModelObject):
                 )
 
         # the environment of the repository as it is once the patches are applied, or its current state if only
-        # deletions are applied, e.g. it belongs to a repository that keeps its current name
+        # deletions are applied. Its secrets and variables address the repository by the name the patches of the
+        # environment use, e.g. the current name of an archived repository, which GitHub does not rename.
         children_parent = current_object if context.only_deletions and current_object is not None else expected_object
+        if parent_object is not None:
+            from .repository import Repository
+
+            repo_name = expect_type(parent_object, Repository).name
+            if children_parent.repo_name != repo_name:
+                children_parent = dataclasses.replace(children_parent, repo_name=repo_name)
 
         EnvironmentSecret.generate_live_patch_of_list(
             expected_object.secrets,

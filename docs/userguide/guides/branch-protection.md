@@ -659,8 +659,8 @@ The two mechanisms treat administrators differently:
   the default branch is renamed, while `~DEFAULT_BRANCH` in a ruleset always follows the default branch.
 - **Ignored settings**: when `requires_pull_request` or `requires_status_checks` is disabled in a branch
   protection rule, the related settings are ignored, and `validate` reports them.
-- **Archived repositories**: GitHub does not allow changes to archived repositories, otterdog ignores their branch
-  protection rules.
+- **Archived repositories**: GitHub does not allow changes to branch protection rules and rulesets of archived
+  repositories, otterdog ignores them, see [Renaming, archiving and deleting](repository-patterns.md#renaming-archiving-and-deleting).
 - **Protections defined outside otterdog**: as otterdog manages all branch protection rules and rulesets of a
   repository, protections created in the GitHub web interface are removed when the configuration is applied with
   deletions enabled, see [Rulesets or branch protection rules](rulesets-vs-branch-protection.md#otterdog-specifics).

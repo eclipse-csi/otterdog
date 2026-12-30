@@ -160,9 +160,25 @@ orgs.newOrg('my-project', 'my-org') {
 
 - **Renaming**: list the previous name in `aliases`, otherwise the repository is deleted and a new one is created,
   see [Renaming a resource](../resources.md#renaming-a-resource).
-- **Archiving**: `archived: true` makes the repository read-only. Many settings cannot be changed on archived
-  repositories, and otterdog ignores them until the repository is unarchived, as well as its branch protection
-  rules.
+- **Archiving**: `archived: true` makes the repository read-only. While a repository stays archived, otterdog only
+  applies the changes that GitHub still accepts on it, and ignores the differences of everything else until the
+  repository is unarchived, so that a changed default does not make `apply` fail for archived repositories:
+    - applied: `topics`, `custom_properties`, `team_permissions`, `code_security_configuration`,
+      `immutable_releases_enabled`, secrets, variables, environments, and updates and deletions of webhooks;
+    - ignored: all other settings, e.g. `description`, the merge settings or `default_branch`, new webhooks, branch
+      protection rules, rulesets and actions policies;
+    - rejected: a rename. GitHub rejects it and `apply` fails, so unarchive the repository to rename it; the changes
+      that are applied address the repository by its current name.
+
+    A repository that is archived or unarchived in the same `apply` is compared in full. A new repository is created
+    unarchived and gets all of its changes, and the next `apply` archives it. One created from a template or as a fork
+    is archived while it is created; its new webhooks, branch protection rules, rulesets and actions policies are not
+    created. `apply` with a `--delete-filter` applies only deletions and neither archives nor unarchives a repository,
+    so an archived repository stays archived and only the deletions listed as applied above are made.
+
+    The webapp compares a configuration with the previous one, not with GitHub: the differences ignored while a
+    repository is archived, and the archiving of a new repository, are applied by an `otterdog apply` against GitHub.
+
 - **Deleting**: removing a repository from the configuration deletes it on GitHub, including its issues, pull
   requests and wiki, when the configuration is applied with deletions enabled. Pull requests that delete resources
   are not merged automatically, but the deletion is applied once they are merged.
