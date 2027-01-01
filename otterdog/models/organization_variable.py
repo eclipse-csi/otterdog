@@ -15,7 +15,7 @@ from jsonbender import Forall, If, K, OptionalS, S  # type: ignore
 
 from otterdog.models import FailureType, LivePatch, LivePatchType, ValidationContext
 from otterdog.models.variable import Variable
-from otterdog.utils import UNSET, is_set_and_valid, unwrap
+from otterdog.utils import UNSET, escape_value, is_set_and_valid, unwrap
 
 if TYPE_CHECKING:
     from otterdog.jsonnet import JsonnetConfig
@@ -59,7 +59,8 @@ class OrganizationVariable(Variable):
                 context.add_failure(
                     FailureType.WARNING,
                     f"{self.get_model_header(parent_object)} has 'visibility' set to '{self.visibility}', "
-                    f"but 'selected_repositories' is set to '{self.selected_repositories}', setting will be ignored.",
+                    f"but 'selected_repositories' is set to '{escape_value(str(self.selected_repositories))}', "
+                    "setting will be ignored.",
                 )
 
     @classmethod

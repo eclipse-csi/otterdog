@@ -13,6 +13,7 @@ import dataclasses
 from typing import Any, TypeVar
 
 from otterdog.models import FailureType, ModelObject, ValidationContext
+from otterdog.utils import escape_value
 
 VT = TypeVar("VT", bound="Variable")
 
@@ -37,6 +38,6 @@ class Variable(ModelObject, abc.ABC):
         if self.name != self.name.upper():
             context.add_failure(
                 FailureType.ERROR,
-                f"{self.get_model_header(parent_object)} has 'name' of value '{self.name}' "
+                f"{self.get_model_header(parent_object)} has 'name' of value '{escape_value(self.name)}' "
                 f"which is not uppercase, while only uppercase names are allowed for variables.",
             )

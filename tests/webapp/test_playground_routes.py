@@ -570,6 +570,16 @@ async def test_playground_validates_the_configuration_with_otterdog(app, monkeyp
     assert {problem["severity"] for problem in result["problems"]} <= {"error", "warning", "info"}
 
 
+@pytest.mark.parametrize("pattern", ["a[/b]", "a[bold]b", "a[/]b", r"a\[b]", "a[0-9]b"])
+async def test_playground_validation_shows_the_brackets_of_a_value(app, monkeypatch, tmp_path, pattern):
+    ruleset = _INVALID_RULESET.replace("'1.2.x'", json.dumps(pattern))
+
+    result = await _validate_with_example_template(app, monkeypatch, tmp_path, _evaluated(ruleset))
+
+    assert len(_errors(result)) == 1
+    assert f"has an invalid 'include_refs' pattern '{pattern}', while" in _errors(result)[0]
+
+
 async def test_playground_validation_names_the_ruleset_of_its_nested_settings(app, monkeypatch, tmp_path):
     ruleset = _INVALID_RULESET.replace(
         "include_refs+: ['1.2.x'],", "required_pull_request+: { required_approving_review_count: 11 },"

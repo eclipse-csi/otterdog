@@ -816,14 +816,27 @@ async def _validate_playground_configuration(
 _SEVERITIES = ("error", "warning", "info")
 
 
+# a tag of the markup of the console with all the backslashes in front of it, like in rich, or an escaped bracket
+_CONSOLE_MARKUP = re.compile(r"(?<!\\)(\\*)\[([a-z#/@][^\[]*?)]|\\\[")
+
+
 def _plain_text(message: str) -> str:
     """
     Returns a message of otterdog without the markup of the console: the headers of the objects, e.g.
-    '[bold]repository[/]\\[name="[bold]my-repo[/]"]', are in bold, the values of the configuration in them escaped.
+    '[bold]repository[/]\\[name="[bold]my-repo[/]"]', are in bold, the values of the configuration are escaped.
     Unlike rich, it does not fail on values looking like markup, e.g. '[/x]'.
     """
 
-    return message.replace("[bold]", "").replace("[/]", "").replace("\\[", "[")
+    def replace(match: re.Match[str]) -> str:
+        backslashes, tag = match.groups()
+        if tag is None:
+            return "["
+
+        # rich escapes a tag with a backslash, and doubles the backslashes that were already in front of it
+        count, is_escaped = divmod(len(backslashes), 2)
+        return "\\" * count + ("" if tag in ("bold", "/") and not is_escaped else f"[{tag}]")
+
+    return _CONSOLE_MARKUP.sub(replace, message)
 
 
 async def _example_jsonnet_config(work_dir: str) -> JsonnetConfig | None:

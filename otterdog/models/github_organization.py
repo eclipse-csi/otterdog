@@ -68,6 +68,7 @@ from otterdog.utils import (
     IndentingPrinter,
     associate_by_key,
     debug_times,
+    escape_value,
     is_set_and_present,
     is_set_and_valid,
     jsonnet_evaluate_file,
@@ -498,7 +499,8 @@ class GitHubOrganization:
                     context.add_failure(
                         FailureType.ERROR,
                         f"{configuration.get_model_header()} is set as default for new '{visibility}' repositories, "
-                        f"while code security configuration '{existing_default}' is already the default for them.",
+                        f"while code security configuration '{escape_value(existing_default)}' is already "
+                        "the default for them.",
                     )
                 else:
                     defaults_by_visibility[visibility] = configuration.name
@@ -548,7 +550,7 @@ class GitHubOrganization:
             context.add_failure(
                 FailureType.ERROR,
                 f"use of organization roles requires an 'enterprise' plan, while this organization is "
-                f"currently on a '{self.settings.plan}' plan.",
+                f"currently on a '{escape_value(str(self.settings.plan))}' plan.",
             )
         else:
             for role in self.roles:
@@ -573,7 +575,7 @@ class GitHubOrganization:
             context.add_failure(
                 FailureType.ERROR,
                 f"use of organization rulesets requires an 'enterprise' plan, while this organization is "
-                f"currently on a '{self.settings.plan}' plan.",
+                f"currently on a '{escape_value(str(self.settings.plan))}' plan.",
             )
         else:
             for ruleset in self.rulesets:
@@ -602,7 +604,7 @@ class GitHubOrganization:
             except Exception as e:
                 context.add_failure(
                     FailureType.WARNING,
-                    f"could not retrieve repositories to validate code scanning languages: {e}",
+                    f"could not retrieve repositories to validate code scanning languages: {escape_value(str(e))}",
                 )
                 existing_repositories = None
 

@@ -29,6 +29,7 @@ from otterdog.utils import (
     Change,
     IndentingPrinter,
     associate_by_key,
+    escape_value,
     is_set_and_present,
     is_set_and_valid,
     unwrap,
@@ -178,7 +179,7 @@ class OrganizationSettings(ModelObject):
                 f"'immutable_releases_enforced_repositories' is set to "
                 f"'{self.immutable_releases_enforced_repositories}', "
                 f"but 'immutable_releases_selected_repositories' is set to "
-                f"'{self.immutable_releases_selected_repositories}', setting will be ignored.",
+                f"'{escape_value(str(self.immutable_releases_selected_repositories))}', setting will be ignored.",
             )
 
     def get_model_objects(self) -> Iterator[tuple[ModelObject, ModelObject]]:

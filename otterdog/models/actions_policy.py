@@ -17,7 +17,7 @@ from jsonbender import F, K, OptionalS  # type: ignore
 
 from otterdog.logging import get_logger
 from otterdog.models import FailureType, ModelObject, ValidationContext
-from otterdog.utils import UNSET, is_set_and_present, is_set_and_valid, is_unset
+from otterdog.utils import UNSET, escape_value, is_set_and_present, is_set_and_valid, is_unset
 
 if TYPE_CHECKING:
     from otterdog.models.github_organization import GitHubOrganization
@@ -363,7 +363,7 @@ class ActionsPolicy(ModelObject, abc.ABC):
     def _validate_actors(context: ValidationContext, header: str, actors: list[str]) -> None:
         for actor in actors:
             if (error := _validate_actor(actor)) is not None:
-                context.add_failure(FailureType.ERROR, f"{header} has {error}")
+                context.add_failure(FailureType.ERROR, f"{header} has {escape_value(error)}")
 
         if len(actors) == 0:
             context.add_failure(
@@ -377,7 +377,8 @@ class ActionsPolicy(ModelObject, abc.ABC):
             if event not in EVENTS:
                 context.add_failure(
                     FailureType.WARNING,
-                    f"{header} has 'allowed_events' containing unknown event '{event}', GitHub might reject it.",
+                    f"{header} has 'allowed_events' containing unknown event '{escape_value(event)}', "
+                    "GitHub might reject it.",
                 )
 
         if len(events) == 0:

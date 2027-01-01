@@ -25,6 +25,7 @@ from otterdog.utils import (
     IndentingPrinter,
     T,
     associate_by_key,
+    escape_value,
     is_different_ignoring_order,
     is_set_and_valid,
     is_unset,
@@ -101,7 +102,8 @@ class ValidationContext:
         if current_value != value:
             self.add_failure(
                 FailureType.ERROR,
-                f"{model_object.get_model_header()} has '{key}' set to '{current_value}' but '{value}' is required.",
+                f"{model_object.get_model_header()} has '{key}' set to '{escape_value(str(current_value))}' but "
+                f"'{escape_value(str(value))}' is required.",
             )
 
 

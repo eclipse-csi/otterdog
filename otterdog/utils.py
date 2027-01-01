@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, Self, TextIO, TypeGuard
 from urllib.parse import urlparse
 
 from rich.console import Console
+from rich.markup import escape
 
 from otterdog.logging import _print_message, get_logger, is_info_enabled
 
@@ -539,6 +540,17 @@ def get_or_default(namespace: Namespace, key: str, default: T) -> T:
         return namespace.__getattribute__(key)
     else:
         return default
+
+
+def escape_value(value: str) -> str:
+    """
+    Escapes a value that is followed by normal text in a message printed as rich markup.
+
+    Like `rich.markup.escape`, but without doubling a single backslash at the end, which is only needed in front of a
+    bracket.
+    """
+    escaped = escape(value)
+    return escaped[:-1] if value.endswith("\\") and not value.endswith("\\\\") else escaped
 
 
 def snake_to_camel_case(string: str) -> str:

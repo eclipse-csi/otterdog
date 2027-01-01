@@ -24,6 +24,7 @@ from otterdog.models import (
 from otterdog.utils import (
     UNSET,
     associate_by_key,
+    escape_value,
     expect_type,
     is_set_and_valid,
     is_unset,
@@ -120,7 +121,7 @@ class BranchProtectionRule(ModelObject):
                     context.add_failure(
                         FailureType.WARNING,
                         f"{self.get_model_header(parent_object)} has 'requires_pull_request' disabled, "
-                        f"but '{key}' is set to '{value}', setting will be ignored.",
+                        f"but '{key}' is set to '{escape_value(str(value))}', setting will be ignored.",
                     )
 
         # required_approving_review_count must be defined when requires_pull_request is enabled
@@ -143,7 +144,7 @@ class BranchProtectionRule(ModelObject):
             context.add_failure(
                 FailureType.INFO,
                 f"{self.get_model_header(parent_object)} has 'restricts_review_dismissals' disabled, "
-                f"but 'review_dismissal_allowances' is set to '{self.review_dismissal_allowances}', "
+                f"but 'review_dismissal_allowances' is set to '{escape_value(str(self.review_dismissal_allowances))}', "
                 f"setting will be ignored.",
             )
 
@@ -156,7 +157,7 @@ class BranchProtectionRule(ModelObject):
             context.add_failure(
                 FailureType.INFO,
                 f"{self.get_model_header(parent_object)} has 'allows_force_pushes' enabled, "
-                f"but 'bypass_force_push_allowances' is set to '{self.bypass_force_push_allowances}', "
+                f"but 'bypass_force_push_allowances' is set to '{escape_value(str(self.bypass_force_push_allowances))}', "
                 f"setting will be ignored.",
             )
 
@@ -170,7 +171,8 @@ class BranchProtectionRule(ModelObject):
             context.add_failure(
                 FailureType.INFO,
                 f"{self.get_model_header(parent_object)} has 'requires_status_checks' disabled, "
-                f"but 'required_status_checks' is set to '{self.required_status_checks}', setting will be ignored.",
+                f"but 'required_status_checks' is set to '{escape_value(str(self.required_status_checks))}', "
+                "setting will be ignored.",
             )
 
         # if 'requires_deployments' is disabled, issue a warning if required_deployment_environments is non-empty.
@@ -182,7 +184,8 @@ class BranchProtectionRule(ModelObject):
             context.add_failure(
                 FailureType.WARNING,
                 f"{self.get_model_header(parent_object)} has 'requires_deployments' disabled, "
-                f"but 'required_deployment_environments' is set to '{self.required_deployment_environments}', "
+                f"but 'required_deployment_environments' is set to "
+                f"'{escape_value(str(self.required_deployment_environments))}', "
                 f"setting will be ignored.",
             )
 
@@ -195,7 +198,7 @@ class BranchProtectionRule(ModelObject):
                     context.add_failure(
                         FailureType.ERROR,
                         f"{self.get_model_header(parent_object)} requires deployment environment "
-                        f"'{env_name}' which is not defined in the repository itself.",
+                        f"'{escape_value(env_name)}' which is not defined in the repository itself.",
                     )
 
         # if 'restricts_pushes' is disabled, issue a warning if push_restrictions is non-empty.
@@ -207,7 +210,8 @@ class BranchProtectionRule(ModelObject):
             context.add_failure(
                 FailureType.WARNING,
                 f"{self.get_model_header(parent_object)} has "
-                f"'restricts_pushes' disabled but 'push_restrictions' is set to '{self.push_restrictions}', "
+                f"'restricts_pushes' disabled but 'push_restrictions' is set to "
+                f"'{escape_value(str(self.push_restrictions))}', "
                 f"setting will be ignored.",
             )
 

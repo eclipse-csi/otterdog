@@ -17,7 +17,7 @@ from jsonbender import F, K, OptionalS  # type: ignore
 from otterdog.logging import get_logger
 from otterdog.models import FailureType, LivePatch, LivePatchType, ValidationContext
 from otterdog.models.actions_policy import ActionsPolicy
-from otterdog.utils import UNSET, is_set_and_present, is_set_and_valid, unwrap
+from otterdog.utils import UNSET, escape_value, is_set_and_present, is_set_and_valid, unwrap
 
 if TYPE_CHECKING:
     from otterdog.jsonnet import JsonnetConfig
@@ -75,7 +75,8 @@ class OrganizationActionsPolicy(ActionsPolicy):
                 if pattern != "~ALL" and len(fnmatch.filter(all_repo_names, pattern)) == 0:
                     context.add_failure(
                         FailureType.WARNING,
-                        f"{header} has an '{key}' pattern '{pattern}' that does not match any existing repository",
+                        f"{header} has an '{key}' pattern '{escape_value(pattern)}' "
+                        f"that does not match any existing repository",
                     )
 
         if is_set_and_valid(self.include_repo_names) and len(self.include_repo_names) == 0:

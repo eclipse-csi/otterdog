@@ -875,14 +875,14 @@ class TestValidation:
                 "required_workflows: orgs.newWorkflows() { workflows+: ['.github:.github/workflows/ci.yml'] }",
                 (
                     "containing value '.github:.github/workflows/ci.yml' while only values of format "
-                    "'owner/repository:path[@ref][#sha]' are allowed,"
+                    "'owner/repository:path\\[@ref]\\[#sha]' are allowed,"
                 ),
             ),
             (
                 "required_workflows: orgs.newWorkflows() { workflows+: ['my-org/.github:ci.yml@main#abc'] }",
                 (
                     "containing value 'my-org/.github:ci.yml@main#abc' while only values of format "
-                    "'owner/repository:path[@ref][#sha]' are allowed,"
+                    "'owner/repository:path\\[@ref]\\[#sha]' are allowed,"
                 ),
             ),
             (
@@ -894,7 +894,7 @@ class TestValidation:
                 "required_workflows: orgs.newWorkflows() { workflows+: ['my-org/.github:ci%2F.yml'] }",
                 (
                     "containing value 'my-org/.github:ci%2F.yml' while only values of format "
-                    "'owner/repository:path[@ref][#sha]' are allowed, '%', '@' and '#' being written '%25', '%40' "
+                    "'owner/repository:path\\[@ref]\\[#sha]' are allowed, '%', '@' and '#' being written '%25', '%40' "
                     "and '%23' in a path or a ref."
                 ),
             ),

@@ -144,6 +144,19 @@ class GitHubOrganizationTest(unittest.IsolatedAsyncioTestCase):
         )
         assert get_languages_calls == []
 
+    async def test_validate_escapes_the_error_of_unavailable_repositories(self):
+        async def get_repos(_github_id, _repository_name):
+            raise RuntimeError("a[/b]")
+
+        context, _, _ = await self._validate_code_scanning_repository(get_repos)
+
+        assert context.validation_failures == [
+            (
+                FailureType.WARNING,
+                "could not retrieve repositories to validate code scanning languages: a\\[/b]",
+            )
+        ]
+
     async def test_validate_code_scanning_only_checks_existing_repositories(self):
         async def get_repos(_github_id, repository_name):
             return [repository_name]

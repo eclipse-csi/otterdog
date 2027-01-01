@@ -22,7 +22,7 @@ from otterdog.models import (
     ModelObject,
     ValidationContext,
 )
-from otterdog.utils import Change, is_set_and_present, is_set_and_valid, unwrap
+from otterdog.utils import Change, escape_value, is_set_and_present, is_set_and_valid, unwrap
 
 if TYPE_CHECKING:
     from otterdog.jsonnet import JsonnetConfig
@@ -108,7 +108,7 @@ class CustomProperty(ModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{self.get_model_header(parent_object)} has 'value_type' set to '{self.value_type}', "
-                    f"but 'default_value' contains a list of values '{self.default_value}'.",
+                    f"but 'default_value' contains a list of values '{escape_value(str(self.default_value))}'.",
                 )
 
         if (
@@ -119,8 +119,9 @@ class CustomProperty(ModelObject):
             if isinstance(self.default_value, str) and self.default_value not in self.allowed_values:
                 context.add_failure(
                     FailureType.ERROR,
-                    f"{self.get_model_header(parent_object)} has 'default_value' set to '{self.default_value}', "
-                    f"but it is not in the list of allowed values '{self.allowed_values}'.",
+                    f"{self.get_model_header(parent_object)} has 'default_value' set to "
+                    f"'{escape_value(str(self.default_value))}', "
+                    f"but it is not in the list of allowed values '{escape_value(str(self.allowed_values))}'.",
                 )
             elif isinstance(self.default_value, list):
                 for value in self.default_value:
@@ -128,8 +129,9 @@ class CustomProperty(ModelObject):
                         context.add_failure(
                             FailureType.ERROR,
                             f"{self.get_model_header(parent_object)} has a 'default_value' set to "
-                            f"'{self.default_value}', "
-                            f"but some of its elements are not in the list of allowed values '{self.allowed_values}'.",
+                            f"'{escape_value(str(self.default_value))}', "
+                            f"but some of its elements are not in the list of allowed values "
+                            f"'{escape_value(str(self.allowed_values))}'.",
                         )
 
         if is_set_and_present(self.values_editable_by) and self.values_editable_by not in {

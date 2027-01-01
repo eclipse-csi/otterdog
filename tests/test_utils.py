@@ -14,6 +14,7 @@ from io import StringIO
 from pathlib import Path
 
 import pytest
+from rich.markup import render
 
 from otterdog.utils import (
     UNSET,
@@ -21,6 +22,7 @@ from otterdog.utils import (
     _make_jsonnet_import_callback,
     camel_to_snake_case,
     deep_merge_dict,
+    escape_value,
     format_date_for_csv,
     is_different_ignoring_order,
     is_ghsa_repo,
@@ -81,6 +83,11 @@ def test_write_patch_object_as_json_replace_keys():
     assert "appended+: [" in jsonnet
     assert "replaced: [" in jsonnet
     assert "replaced+:" not in jsonnet
+
+
+@pytest.mark.parametrize("value", ["a", "a[/b]", "a\\", "a\\\\", "[b]\\", "\\[b]", "\\", ""])
+def test_escape_value(value):
+    assert render(f"'{escape_value(value)}' [bold]b[/]").plain == f"'{value}' b"
 
 
 def test_snake_to_camel_case():

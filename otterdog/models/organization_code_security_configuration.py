@@ -23,7 +23,7 @@ from otterdog.models import (
     ModelObject,
     ValidationContext,
 )
-from otterdog.utils import UNSET, Change, get_logger, is_set_and_present, is_set_and_valid, unwrap
+from otterdog.utils import UNSET, Change, escape_value, get_logger, is_set_and_present, is_set_and_valid, unwrap
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -418,7 +418,7 @@ class OrganizationCodeSecurityConfiguration(ModelObject):
         for reviewer in reviewers:
             error = _validate_reviewer(reviewer)
             if error is not None:
-                context.add_failure(FailureType.ERROR, f"{header} has {error}")
+                context.add_failure(FailureType.ERROR, f"{header} has {escape_value(error)}")
 
         if self.secret_scanning_delegated_bypass == "enabled" and len(reviewers) == 0:
             context.add_failure(

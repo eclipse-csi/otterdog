@@ -30,6 +30,7 @@ from otterdog.utils import (
     Change,
     IndentingPrinter,
     associate_by_key,
+    escape_value,
     is_set_and_present,
     is_set_and_valid,
     unwrap,
@@ -480,7 +481,7 @@ class Repository(ModelObject):
                         context.add_failure(
                             FailureType.ERROR,
                             f"{self.get_model_header(parent_object)} has 'code_scanning_default_languages' "
-                            f"configured with '{configured_language}' but this language is not detected "
+                            f"configured with '{escape_value(configured_language)}' but this language is not detected "
                             f"in the repository. "
                             f"Detected languages: {', '.join(sorted(languages.keys()))}",
                         )
@@ -488,7 +489,8 @@ class Repository(ModelObject):
                 # If we can't fetch languages, add a warning but don't fail the validation
                 context.add_failure(
                     FailureType.WARNING,
-                    f"{self.get_model_header(parent_object)} could not validate 'code_scanning_default_languages': {e}",
+                    f"{self.get_model_header(parent_object)} could not validate 'code_scanning_default_languages': "
+                    f"{escape_value(str(e))}",
                 )
 
     def validate(self, context: ValidationContext, parent_object: Any) -> None:
@@ -529,7 +531,7 @@ class Repository(ModelObject):
                 if not self._valid_topic(topic):
                     context.add_failure(
                         FailureType.ERROR,
-                        f"{self.get_model_header()} has defined an invalid topic '{topic}'. "
+                        f"{self.get_model_header()} has defined an invalid topic '{escape_value(topic)}'. "
                         f"Only lower-case, numbers and '-' are allowed characters.",
                     )
 
@@ -606,7 +608,7 @@ class Repository(ModelObject):
                 if k not in defined_properties:
                     context.add_failure(
                         FailureType.ERROR,
-                        f"{self.get_model_header()} defines an unknown custom property with key '{k}'.",
+                        f"{self.get_model_header()} defines an unknown custom property with key '{escape_value(k)}'.",
                     )
 
         if is_set_and_present(self.team_permissions) and isinstance(self.team_permissions, dict):
@@ -615,7 +617,7 @@ class Repository(ModelObject):
                     context.add_failure(
                         FailureType.ERROR,
                         f"invalid permission '{v}' "
-                        f"for team '{k}', allowed values are "
+                        f"for team '{escape_value(k)}', allowed values are "
                         f"('pull' | 'triage' | 'push' | 'maintain' | 'admin').",
                     )
 
@@ -625,7 +627,7 @@ class Repository(ModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{self.get_model_header(parent_object)} has 'code_security_configuration' set to "
-                    f"'{self.code_security_configuration}', but no such code security configuration "
+                    f"'{escape_value(self.code_security_configuration)}', but no such code security configuration "
                     f"is defined for the organization.",
                 )
 
@@ -661,7 +663,7 @@ class Repository(ModelObject):
                     f"   environments: [\n"
                     f"     orgs.newEnvironment('github-pages') {{\n"
                     f"       branch_policies+: [\n"
-                    f'         "{self.default_branch}"\n'
+                    f'         "{escape_value(str(self.default_branch))}"\n'
                     f"       ],\n"
                     f'       deployment_branch_policy: "selected",\n'
                     f"     }},\n"
@@ -687,7 +689,7 @@ class Repository(ModelObject):
                         f"   environments: [\n"
                         f"     orgs.newEnvironment('github-pages') {{\n"
                         f"       branch_policies+: [\n"
-                        f'         "{self.default_branch}"\n'
+                        f'         "{escape_value(str(self.default_branch))}"\n'
                         f"       ],\n"
                         f'       deployment_branch_policy: "selected",\n'
                         f"     }},\n"
@@ -698,7 +700,7 @@ class Repository(ModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{self.get_model_header(parent_object)} has"
-                    f" 'gh_pages_source_path' with value '{self.gh_pages_source_path}', "
+                    f" 'gh_pages_source_path' with value '{escape_value(str(self.gh_pages_source_path))}', "
                     f"while only values ['/' | '/docs'] are allowed.",
                 )
 
@@ -735,7 +737,7 @@ class Repository(ModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{self.get_model_header(parent_object)} has 'gh_pages_cname' set to "
-                    f"value '{self.gh_pages_cname}', which is not a valid domain name.",
+                    f"value '{escape_value(self.gh_pages_cname)}', which is not a valid domain name.",
                 )
             elif self.gh_pages_cname.lower().endswith(".github.io"):
                 context.add_failure(
@@ -759,7 +761,8 @@ class Repository(ModelObject):
                     context.add_failure(
                         FailureType.ERROR,
                         f"{self.get_model_header(parent_object)} has defined an invalid code scanning language"
-                        f" '{language}', only values ({self._valid_code_scanning_languages_as_string()}) are allowed.",
+                        f" '{escape_value(language)}', only values "
+                        f"({self._valid_code_scanning_languages_as_string()}) are allowed.",
                     )
 
         if is_set_and_present(self.forked_repository):
@@ -769,7 +772,7 @@ class Repository(ModelObject):
                 context.add_failure(
                     FailureType.ERROR,
                     f"{self.get_model_header(parent_object)} has"
-                    f" 'forked_repository' with value '{self.forked_repository}', which does not match the"
+                    f" 'forked_repository' with value '{escape_value(self.forked_repository)}', which does not match the"
                     f" the required format '<owner>/<repo>'.",
                 )
 
